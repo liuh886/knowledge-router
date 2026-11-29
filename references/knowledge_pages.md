@@ -53,16 +53,35 @@ Rejected rather than guessed at:
 
 ## Commands
 
+Freeze the authoring basis **before** reviewing/writing the draft:
+
+```bash
+kr contexts page basis research:ccs --vault NAME --json
+```
+
+Keep the returned `source_snapshot_sha256`. It binds the Vault, the selected Context's own
+definition and the full scoped source/hash set. If the draft cites outside that scope, pass
+`--content-file draft.md` to `basis` and review all included sources at that point before finalizing
+the draft. Preparing a fresh basis after a source edit does not review old prose automatically.
+
 Publish (validator + renderer; writes only the external area):
 
 ```bash
 python scripts/knowledge_router.py contexts page publish research:ccs \
-  --content-file draft.md --vault NAME [--name FILE.md] [--out-root DIR] [--overwrite]
+  --content-file draft.md --vault NAME --expected-source-snapshot SNAPSHOT \
+  [--name FILE.md] [--out-root DIR] [--overwrite]
 ```
 
 Publishing again bumps the version *only* with `--overwrite`; without it an existing page is left
 alone. The version, the Context revision, the definitions fingerprint and the scoped source
 snapshot are all recorded.
+
+A supplied basis mismatch is refused before writing. Sources and the Context definition are
+rechecked before publication; an unreadable/incomplete scan cannot establish a verified basis.
+Omitting the option preserves legacy publication but records `basis: unverified`; `contexts get`
+returns `basis_unverified` rather than `current` when there is no other drift. Old pages without
+a basis are also unverified, with no historical record rewritten. Drift and authoring-basis
+verification are separate signals. Neither certifies semantic support.
 
 Read the pack (what an agent calls to continue working):
 

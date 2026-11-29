@@ -36,3 +36,20 @@ Source completeness and content hashes stay mandatory; no mtime-only skip and no
 [x] Turn diagnosis into dependency-ordered packages, deliverables, acceptance gates and estimates.
 [x] Write current priority to docs/development-plan.zh.md and link TASKS.md.
 Execution KR-N1–N5 is not started; no feature/config/source-Vault changes in this planning turn.
+
+## Approved batch A — 2026-11-02
+
+User approved the product/architecture review. Execute consistency and runtime isolation first; B–D remain subsequent packages.
+
+- [x] A1 Serialize research mirror/index writers and verify concurrency/recovery.
+- [x] A2 Bind knowledge-page drafts to their source basis, with honest legacy status.
+- [x] A3 Correct retrieval metrics and time source verification explicitly.
+- [x] A4 Build/verify/activate/rollback immutable local runtime; align CLI/shell/bridge fingerprints.
+- [x] Run full regression, isolated release rehearsal, update authority docs and deploy the verified local runtime.
+
+## Batch B — 2026-11-02
+
+- [x] B1 Define shared evidence identity, locator and independent status contract.
+- [x] B2 Adapt existing Vault/Context/Research/repository responses compatibly.
+- [x] B3 Shared scoped query and version-checked bounded native context expansion.
+- [x] B4 Targeted checks, then one complete regression; document and activate verified runtime.

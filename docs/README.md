@@ -21,6 +21,8 @@ Operational incident: [2026-10-24 capture/index hardlinks](incidents/2026-10-24-
   unverified limits. Authoritative for the plan; `TASKS.md` stays the implementation record.
 
 ### 1. Core Architecture & Specification
+* **[Forest Content Container Design (森林内容容器设计契约)](forest-content-container-design.zh.md)**: Architecture, `type: branch` Book/Wiki 4-level contract, SRP 30s speaking-duration linting, and scoped broker safety boundary for `200_Area`.
+* **[PRD：Research 如何使用](PRD.md)**：已实现场景、接入/查证/比较/审稿/更新流程、自然语言请求与命令示例。
 * **[Symbiotic Memory Vault Specification (共生记忆 Vault 规格说明书)](symbiotic-memory-vault-spec.zh.md)**: Product goals, 6 cognitive slices (focus, idea, memo, todo, contact, ownly), decoupling and CLI interaction protocols.
 * **[System Design Specification](../DESIGN.md)**: Full architectural blueprint, data flow contracts, and subsystem definitions.
 * **[Evaluation Criteria & Quality Benchmarks](../EVALUATE.md)**: Evaluation fixtures, search latency thresholds, and accuracy metrics.

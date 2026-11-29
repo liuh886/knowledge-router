@@ -387,6 +387,7 @@ def render_page(record: dict[str, Any]) -> str:
         f"published_at: {record['published_at']}",
         f"source_count: {record['source_count']}",
         f"claim_count: {len(record['claims'])}",
+        f"authoring_basis: {record.get('basis', 'unverified')}",
         "---",
         "",
         f"# {record['title']}",
@@ -444,6 +445,7 @@ def publish_page(
     overwrite: bool = False,
     title: str | None = None,
     page_type: str | None = None,
+    expected_source_snapshot: str | None = None,
 ) -> dict[str, Any]:
     """Validate a draft against the Vault and publish it into the external knowledge area."""
     version = load_context_version(registry, config)
@@ -462,6 +464,10 @@ def publish_page(
     draft = parse_draft(draft_text, title=title or context["name"])
     scan = scan_notes(config.root_path)
     claims = _resolve_citations(scan, draft.claims)
+    basis = _page_basis(config, context, scan, claims)
+    if expected_source_snapshot is not None and expected_source_snapshot != basis['source_snapshot_sha256']:
+        raise RuntimeError('Knowledge-page sources or scope changed since authoring; re-read the sources and prepare a new basis')
+    basis_status = 'verified' if expected_source_snapshot is not None else 'unverified'
 
     root = pages_root(config, out_root)
     filename = name or f"{_slug(context['name'])}.md"
@@ -502,7 +508,18 @@ def publish_page(
         "sources": sources,
         "claims": [claim.to_dict() for claim in claims],
         "open_questions": list(draft.open_questions),
+        "basis": basis_status,
+        "source_snapshot_sha256": basis['source_snapshot_sha256'],
+        "authoring_sources": basis['sources'],
     }
+    final_scan = scan_notes(config.root_path)
+    final_version = load_context_version(registry, config)
+    final_context = next((row for row in (final_version or {}).get('definitions', {}).get('contexts', [])
+                          if row['id'] == context['id']), None)
+    if final_context is None or definition_fingerprint(final_context) != definition_fingerprint(context):
+        raise RuntimeError('Knowledge-page scope changed during publication; prepare a new basis')
+    if _page_basis(config, context, final_scan, claims)['source_snapshot_sha256'] != basis['source_snapshot_sha256']:
+        raise RuntimeError('Knowledge-page sources changed during publication; retry from a new basis')
     atomic_text_write(target, render_page(record))
     _record_page(registry, config, record)
     return {
@@ -519,11 +536,40 @@ def publish_page(
         "source_count": record["source_count"],
         "open_question_count": len(record["open_questions"]),
         "vault_writes": 0,
+        "basis": basis_status,
+        "source_snapshot_sha256": basis['source_snapshot_sha256'],
         "meaning": (
             "Published as a derived artifact beside the Vault. Every sourced claim cites a real "
             "note and its checksum; inferences are labelled. Nothing in the Vault was modified."
         ),
     }
+
+
+def _page_basis(config, context, scan, claims=()) -> dict[str, Any]:
+    if scan.skipped_decode or scan.skipped_io:
+        raise ValueError('Knowledge-page basis requires a complete readable source scan')
+    cited = {citation.path for claim in claims for citation in claim.citations}
+    sources = {note.path: note.checksum for note in scan.records
+               if note.path in cited or note_in_context(note.path, extract_tags(note.content), context)}
+    missing = cited - sources.keys()
+    if missing:
+        raise ValueError('Knowledge-page basis has missing cited sources: ' + ', '.join(sorted(missing)))
+    material = {'vault_id': config.id, 'context_id': context['id'],
+                'context_fingerprint': definition_fingerprint(context), 'sources': sources}
+    return {**material, 'source_snapshot_sha256': hashlib.sha256(
+        json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()}
+
+
+def prepare_page_basis(registry, config, selector, *, draft_text='') -> dict[str, Any]:
+    """Freeze authoring inputs before reviewing/writing prose; includes out-of-scope citations."""
+    version = load_context_version(registry, config)
+    if version is None:
+        raise ValueError('No registered Context definitions; run contexts register first')
+    context = select_context(version['definitions']['contexts'], selector)
+    scan = scan_notes(config.root_path)
+    claims = _resolve_citations(scan, parse_draft(draft_text).claims) if draft_text else ()
+    return {'schema_version': 1, **_page_basis(config, context, scan, claims),
+            'meaning': 'Authoring inputs only; no semantic support or draft approval is certified.'}
 
 
 def _count_kinds(claims: list[dict[str, Any]]) -> dict[str, int]:
@@ -598,6 +644,8 @@ def page_status(
         # if every recorded file is byte-identical.
         "stale": bool(not exists or added or removed or changed or citation_drift or scope_changed),
         "scope_changed": scope_changed,
+        "basis": page.get('basis', 'unverified'),
+        "authoring_basis_verified": page.get('basis') == 'verified',
     }
 
 
@@ -695,7 +743,10 @@ def context_pack(
         "schema_version": 1,
         "vault_id": config.id,
         "context_id": context["id"],
-        "status": "stale" if status["stale"] else "current",
+        "status": "stale" if status["stale"] else (
+            "current" if status['authoring_basis_verified'] else "basis_unverified"
+        ),
+        "basis": status['basis'],
         "page_id": page["page_id"],
         "page_version": page["version"],
         "page_path": page["path"],

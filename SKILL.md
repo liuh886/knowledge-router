@@ -1,7 +1,6 @@
 ---
 name: knowledge-router
-description: Semantic routing and RAG retrieval across local knowledge vaults, documentation,
-  and notes.
+description: Source-cited retrieval, capture and Context maintenance over local vaults; local literature discovery, critical evidence review, cross-document synthesis and manuscript research.
 ---
 
 # KnowledgeRouter
@@ -9,6 +8,57 @@ description: Semantic routing and RAG retrieval across local knowledge vaults, d
 Use `scripts/knowledge_router.py` as the stable entry point. All registry, taxonomy, index,
 audit, and idempotency data stays outside Vaults under `~/.knowledge-router/vaults` by default
 (with seamless legacy fallback to `~/.ductor/vaults`, or overridden via `KNOWLEDGE_ROUTER_STATE_ROOT`).
+
+## Runtime and authoring basis
+
+Installed launchers and packaged console calls select the verified frozen runtime recorded in
+`references/local_source.json` when configured. `--runtime-info` discloses the executing fingerprint;
+`runtime status` discloses the selected release. Read that release's SKILL/references for its operating
+contract. Direct `python <editable-repo>/scripts/knowledge_router.py` remains explicit development mode;
+`KNOWLEDGE_ROUTER_SOURCE_MODE=1` opts packaged calls into source mode. Source edits require a new
+build/verify/activate cycle to reach the active runtime. See docs/runtime-releases.zh.md.
+
+Before writing a knowledge-page draft, use `contexts page basis SELECTOR --vault NAME --json` and
+retain `source_snapshot_sha256`; include `--content-file` when citations extend outside scope.
+Review those inputs, then publish with `--expected-source-snapshot HASH`. A mismatch requires
+re-reading/reviewing against a new basis. Omitted/legacy bases remain explicitly unverified;
+preparing a new hash alone does not review prose or establish semantic support.
+
+## Local literature research (absorbed workflow)
+
+For shared Vault/Context/research/repository queries, read references/evidence_contract.md.
+Use `query TEXT --vault NAME [--context ID] [--lib LIBRARY] [--projects] --json` or explicit
+`--lib` selections without a Vault. The common `evidence` record is additive in legacy responses;
+query returns it directly. `source.id` is path identity, source SHA256 is bytes, and parser/projection
+versions are separate. Source currency, extraction completeness and caller judgement are independent.
+Unknown check timestamps remain null. Use `evidence expand --record-file JSON --evidence-id ID`
+or `research expand CHUNK_ID --lib NAME` for version-checked adjacent context. Respect native
+locator/line scope; Excel coordinate context is only a header/row-label candidate. A changed source
+requires re-querying. Candidate/display/budget truncation and incomplete extraction remain explicit.
+
+For literature reviews, academic manuscript review, policy/report comparison, supporting and
+contrary evidence, or knowledge-gap/hypothesis work, read
+[references/research_protocol.md](references/research_protocol.md), then
+[references/research_evidence.md](references/research_evidence.md) when assessing evidence.
+KnowledgeRouter owns this complete workflow, its tools and templates; do not invoke a separate
+literature-research skill or maintain a second implementation.
+
+Use Quick for specific facts/clauses; Deep for mechanisms, competing explanations and synthesis.
+Search explicit local scope first; parse selected files on demand. Use `research attach <external directory> --name <name> [--sources <paths...>]` to register a persistent research library in the state registry, `research list`, `research mirror`, `research search`, `research extract`, `research synthesize`, and `research office inspect|verify` through the same CLI. `research --help` describes arguments. Research does not require attaching a Vault or a Context.
+
+The library is a persistent evidence layer. Its source/version/chunk identities, verified native
+locators and research workflow are independent of QMD. Read
+[references/research_retrieval_contract.md](references/research_retrieval_contract.md) when selecting
+or replacing a backend. Mirror sync incrementally builds a reusable chunk index; queries retrieve
+candidates and verify only hit sources. Prefer stored chunk references over repeatedly reading a
+folder. Use `research attach` to bind a persistent research library; registered libraries allow omitting `--mirror-dir` across search, mirror, index and extract. Use `research index` for explicit repair/rebuild and `research extract <chunk_id>` to reopen evidence. Source freshness covers returned sources, not the entire live library.
+
+QMD is optional BM25 candidate retrieval; do not auto-register source scopes/QMD collections,
+download embedding models or upload
+files. Office files use OfficeCLI. Hash/locator verification is not semantic support: relations
+remain unassessed until explicitly evaluated; missing print pages/years stay unknown. Deliberately
+look for contrary evidence without inventing it. Mirrors/reports stay outside Vaults; existing
+broker policy governs any requested Vault capture. No manuscript changes occur during inspection.
 
 ## Start
 
@@ -384,3 +434,15 @@ Missing receipts require semantic validation; mismatched receipts/corrupt bases 
 Do not hand-create receipt hashes to bless an unknown cache.
 `sync --full --vault NAME` explicitly rebuilds a compact projection; ordinary capture
 refreshes automatically. First legacy validation may remain slower.
+
+## Forest content container (`200_Area` expression layer)
+
+Read [references/forest_protocol.md](references/forest_protocol.md) and
+[docs/forest-content-container-design.zh.md](docs/forest-content-container-design.zh.md) when working with
+`200_Area` Book/Wiki trees, branch notes (`type: branch` in YAML frontmatter), and terminal heading leaves:
+- Per-note opt-in & strict isolation: only `.md` notes under `200_Area/<Tree>/` whose YAML frontmatter declares `type: branch` belong to the Forest (automatically recognizing `<Tree>` as a topic tree); `Biography/`, `Investment/`, `_`-prefixed files, and unmigrated notes remain untouched and read-only.
+- Hierarchical branches, terminal leaves: branches may use natural `##`..`######` section hierarchy (`section_path`); every terminal heading section (having no deeper sub-heading beneath it) is a Leaf.
+- Single Responsibility Principle: each leaf delivers one cognitive increment / atomic knowledge point (optimal `<= 30s`, max `60s` disclosed via `speaking_rate_basis`; `forest check` inspects without blocking writes).
+- Ephemeral assembly: `forest assemble --vault NAME --leaf ...` outputs an ordered bundle and total speaking duration to stdout only; nothing is persisted to the Vault.
+- Scoped broker writes: `forest init-tree|add-branch|add-leaf|replace-leaf|split-leaf` support `--preview` and `--idempotency-key`; `add-branch --body <text|@file|->` creates a full hierarchical branch in one transaction; `add-leaf --level 2..6` appends at any outline depth; under `append-create`, `capture_broker.py` authorizes `replace_existing` only for live-verified `type: branch` notes under `200_Area/<Tree>/` that preserve `type: branch` (never unmigrated notes, `_`-prefixed files, nested folders, or `Biography`/`Investment`).
+- Shared queries: `query TEXT --vault NAME --forest [--tree TREE]` integrates Forest leaves into `query_evidence` and `evidence expand`.

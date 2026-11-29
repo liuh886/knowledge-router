@@ -16,6 +16,7 @@ from project_adapter import list_projects, search_projects
 from registry import VaultConfig, VaultRegistry
 from personal_review import personal_source_state
 from secure_io import secure_read_source_bytes as secure_read_bytes
+from evidence_contract import text_evidence
 
 
 def brief_context(
@@ -146,6 +147,9 @@ def brief_context(
                 "source_state": personal_source_state(note.path, note.content),
             }
         )
+        evidence[-1]['evidence'] = text_evidence(
+            {**evidence[-1], 'source_status': 'current'}, config.root_path, collection_id=config.id,
+        )
         if len(evidence) == limit:
             break
     result = {
@@ -161,6 +165,7 @@ def brief_context(
         "linked_event_count": history["event_count"],
         "linked_events_truncated": history["truncated"],
         "evidence_gap": not evidence,
+        "incomplete": bool(scan.skipped_decode or scan.skipped_io or unavailable or history['truncated']),
         "sources_changed_during_read": sorted(unavailable)[:limit],
         "source_generation": generation,
         "source_generation_scope": generation_scope,

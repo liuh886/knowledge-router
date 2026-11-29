@@ -1,5 +1,22 @@
 # KnowledgeRouter architecture
 
+0.2.2 shared-evidence update: `evidence_contract.py` owns path/version identity, native locators,
+quote identity and independent verification/extraction/assessment states. Existing Vault, Context,
+research and repository adapters add this record without replacing compatibility fields or their
+ranking. `query_service.py` composes explicit registered scopes with reciprocal-rank fusion and
+complete-JSON budgeting. `evidence_expand.py` reopens verified source versions within registered
+scope, using bounded native neighbors and coordinate-labelled Excel context. No new source store
+or implicit Context requirement is introduced. See references/evidence_contract.md.
+
+0.2.1 consistency/runtime update (2026-11-02): research mirror and explicit reindex share a
+cross-process library lock through manifest/index activation. Knowledge-page authoring bases bind
+the Vault, selected Context fingerprint, scoped and explicitly cited sources; publication checks
+the expected basis and rechecks inputs. Legacy/omitted bases stay unverified. Runtime releases
+freeze code and operating contracts under a content fingerprint; a generated self-contained
+launcher verifies every member before executing the selected release. Activation/rollback updates
+only the local source descriptor and preserves its source/state bindings. Direct source invocation
+is an explicit development path. See docs/runtime-releases.zh.md.
+
 Current architecture: 0.2, 2026-10-23. [ADR-001](docs/decisions/001-unified-memory-workflows.zh.md)
 records the decisions, rejected alternatives and acceptance criteria. The development queue is
 [docs/development-plan.zh.md](docs/development-plan.zh.md).
@@ -13,6 +30,22 @@ Original Markdown is human-owned. Durable external control records hold definiti
 idempotent command intents and mutation/event receipts. Both require backup. Indexes, taxonomy and
 relationship graphs are disposable projections. A generic Context kernel supports existing layouts;
 the annual-stream/contact profile is an optional application, not a new storage engine.
+
+2026-11-01 user-authorized absorption: KnowledgeRouter now owns the former literature-research
+methods, tools and templates under one skill/CLI. Research synthesis is authored by the Agent in
+that workflow; the data kernel still verifies sources and never decides semantic support.
+`research_sources.py`, `research_tools.py` and `research_commands.py` provide external mirrored
+PDF/Office/text units, keyword-first discovery with optional QMD candidates, evidence cards,
+explicitly assessed matrices and read-only manuscript candidates. No new Vault writer, automatic
+capture, second Vault index or mandatory research Context is introduced.
+
+2026-11-01 evidence-layer refinement: research_contract.py owns backend-neutral candidates;
+research_index.py owns persistent version-bound chunks and an incremental SQLite FTS projection;
+research_backends.py adapts QMD/SQLite, and research_retrieval.py resolves candidates into verified
+evidence without product syntax or keyword-only gating. Research methods and synthesis do not
+depend on the retrieval engine. Queries use the persistent index and verify only candidate sources,
+not every mirror/original. Freshness is explicitly limited to returned sources; library-wide
+changes require an authorized mirror sync. See references/research_retrieval_contract.md.
 
 ## 2. Dependency direction
 
@@ -133,3 +166,7 @@ No content cache, metadata-only freshness shortcut, background watcher or index 
 Source membership and bytes remain authoritative: two complete live scans still gate publication. No source note is skipped because mtime/size looks unchanged. A candidate can clone the explicitly registered active SQLite index with SQLite backup; a valid base must match Vault/schema/manifest, source-payload checksums, FTS content/integrity and CJK postings/statistics. Only added/changed/deleted notes and their derived postings are rewritten; metadata-only changes avoid token rebuilds. Missing/incompatible/corrupt bases fall back to the existing full builder with a disclosed reason.
 
 Candidates remain temporary until the second complete scan confirms the source generation. Pointer publication and pruning share the same per-Vault index lock as construction. Failure preserves the prior pointer; a completed but unpublished candidate may be reused on retry. An unchanged-generation cache is checked for semantic projection corruption, not just SQLite page integrity. No schema migration, new database service, file watcher or write-policy change.
+
+## 2026-11-28: `200_Area` Forest content container
+
+`forest_parser.py`, `forest_service.py`, and `forest_commands.py` add a four-level Book/Wiki expression container (`200_Area/<Tree>/<Branch>.md` with frontmatter `type: branch`, allowing natural `##`..`######` outline hierarchy where every terminal section is a Leaf) isolated from unmigrated legacy `200_Area` notes, `Biography`, and `Investment` while enabling gradual note-by-note migration inside existing topic folders. Speaking duration (`cjk=300_cpm, en=150_wpm`, i.e. 30s ≈ 150 CJK chars) and SRP diagnostics are pure, non-blocking inspections; `forest assemble` is strictly ephemeral stdout output; `query_service.py` accepts explicit `forest`/`tree` scopes with `NativeLocator('source_lines', 'source', ...)`. Inside `capture_broker.py:commit_capture_plan`, `append-create` permits Schema 3 `replace_existing` (with full-byte `original_base64` backup, CAS, and Windows exclusive readers) only when live `FileLock`-guarded checks verify the target is a direct `type: branch` note under `200_Area/<Tree>/` (excluding `Biography`, `Investment`, `_`-prefixed files, nested folders, and payloads that strip `type: branch`). See [docs/forest-content-container-design.zh.md](docs/forest-content-container-design.zh.md).

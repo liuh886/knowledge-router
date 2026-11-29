@@ -22,6 +22,7 @@ from knowledge_page import (  # noqa: E402
     page_status,
     parse_draft,
     publish_page,
+    prepare_page_basis,
 )
 from registry import VaultRegistry  # noqa: E402
 
@@ -187,7 +188,7 @@ def test_pack_respects_the_budget_and_reports_what_it_omitted(vault):
     registry, config, _ = vault
     publish_page(registry, config, "research:ccs", DRAFT)
     full = context_pack(registry, config, "research:ccs", budget_tokens=4000)
-    assert full["status"] == "current"
+    assert full["status"] == "basis_unverified"
     assert len(full["items"]) == 3
     assert full["claims_omitted_by_budget"] == 0
     assert full["budget_basis"].startswith("estimated")
@@ -219,7 +220,7 @@ def test_pack_marks_inference_so_it_is_never_read_as_sourced(vault):
 def test_pack_goes_stale_when_a_scoped_source_changes(vault):
     registry, config, root = vault
     publish_page(registry, config, "research:ccs", DRAFT)
-    assert context_pack(registry, config, "research:ccs")["status"] == "current"
+    assert context_pack(registry, config, "research:ccs")["status"] == "basis_unverified"
 
     note = root / "Area" / "Concept.md"
     note.write_text(note.read_text(encoding="utf-8") + "A new finding.\n", encoding="utf-8")
@@ -329,7 +330,7 @@ def test_unrelated_context_does_not_stale_a_page(tmp_path):
     config = registry.attach(root, name="pages")
     register_contexts(registry, config, DEFINITIONS)
     publish_page(registry, config, "research:ccs", "## 当前认识\n- C1. X [inference]\n")
-    assert context_pack(registry, config, "research:ccs")["status"] == "current"
+    assert context_pack(registry, config, "research:ccs")["status"] == "basis_unverified"
 
     widened = json.loads(json.dumps(DEFINITIONS))
     widened["contexts"].append(
@@ -343,7 +344,7 @@ def test_unrelated_context_does_not_stale_a_page(tmp_path):
         }
     )
     register_contexts(registry, config, widened, expected_revision=1)
-    assert context_pack(registry, config, "research:ccs")["status"] == "current"
+    assert context_pack(registry, config, "research:ccs")["status"] == "basis_unverified"
 
 
 def test_estimate_tokens_over_estimates_rather_than_under():
@@ -351,3 +352,54 @@ def test_estimate_tokens_over_estimates_rather_than_under():
     assert estimate_tokens("abcd") == 1
     assert estimate_tokens("中文") == 2
     assert estimate_tokens("中文ab") >= 3
+
+
+def test_authoring_basis_refuses_changed_source_before_output(vault):
+    registry, config, root = vault
+    basis = prepare_page_basis(registry, config, 'research:ccs')
+    source = root / 'Area' / 'Concept.md'
+    source.write_text('# Changed\nDifferent claim.\nDifferent boundary.\n', encoding='utf-8')
+    with pytest.raises(RuntimeError, match='changed since authoring'):
+        publish_page(registry, config, 'research:ccs', DRAFT,
+                     expected_source_snapshot=basis['source_snapshot_sha256'])
+    assert load_page(registry, config, 'research:ccs') is None
+    assert not (root.parent / 'vault_knowledge').exists()
+
+
+def test_verified_basis_and_legacy_page_status(vault):
+    registry, config, _ = vault
+    basis = prepare_page_basis(registry, config, 'research:ccs')
+    publish_page(registry, config, 'research:ccs', DRAFT,
+                 expected_source_snapshot=basis['source_snapshot_sha256'])
+    assert context_pack(registry, config, 'research:ccs')['status'] == 'current'
+    record = load_page(registry, config, 'research:ccs')
+    record.pop('basis')
+    assert page_status(registry, config, record)['authoring_basis_verified'] is False
+
+
+def test_basis_covers_outside_citation_and_scope_changes(vault):
+    registry, config, root = vault
+    draft = '## 当前认识\n- C1. Evidence [src: Outside/Unrelated.md#L1-L1]\n'
+    basis = prepare_page_basis(registry, config, 'research:ccs', draft_text=draft)
+    assert 'Outside/Unrelated.md' in basis['sources']
+    (root / 'Outside' / 'Unrelated.md').write_text('new outside evidence', encoding='utf-8')
+    with pytest.raises(RuntimeError, match='changed since authoring'):
+        publish_page(registry, config, 'research:ccs', draft,
+                     expected_source_snapshot=basis['source_snapshot_sha256'])
+
+
+def test_basis_refuses_source_changed_during_publish(vault, monkeypatch):
+    import knowledge_page
+    registry, config, root = vault
+    real_scan = knowledge_page.scan_notes
+    calls = 0
+    def changing_scan(path):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            (root / 'Area' / 'Concept.md').write_text('# C\nnew\nnew\n', encoding='utf-8')
+        return real_scan(path)
+    monkeypatch.setattr(knowledge_page, 'scan_notes', changing_scan)
+    with pytest.raises(RuntimeError, match='during publication'):
+        publish_page(registry, config, 'research:ccs', DRAFT)
+    assert load_page(registry, config, 'research:ccs') is None

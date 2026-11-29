@@ -98,3 +98,24 @@ def test_hardlinked_notes_are_included_and_freshness_is_still_checked(linked_vau
     source.write_bytes(source.read_bytes() + b"external edit\n")
     hits = search_vault(registry, registry.resolve(config.id), "hardlinkedreference", limit=5)
     assert hits and hits[0]["stale"]
+
+
+def test_transient_hardlink_retries_and_succeeds(tmp_path):
+    import threading
+    import time
+    source = tmp_path / 'transient.md'
+    source.write_bytes(b'transient hardlink test data')
+    link = tmp_path / 'transient_link.md'
+    os.link(source, link)
+
+    def release():
+        time.sleep(0.2)
+        link.unlink()
+
+    t = threading.Thread(target=release)
+    t.start()
+    try:
+        content = secure_read_bytes(tmp_path, 'transient.md')
+        assert content == b'transient hardlink test data'
+    finally:
+        t.join()

@@ -25,6 +25,7 @@ class EvidenceRecord:
     score: float = 0.0
     project_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    envelope: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.source_type not in {"vault", "repository"}:
@@ -48,10 +49,14 @@ class EvidenceRecord:
             stale=bool(hit.get("stale", False)),
             excerpt=str(hit.get("excerpt", "")),
             score=float(hit.get("score", 0.0)),
+            envelope=hit.get('evidence'),
         )
 
     def to_dict(self, *, compatibility: bool = False) -> dict[str, Any]:
         result = asdict(self)
+        envelope = result.pop('envelope')
+        if envelope is not None:
+            result['evidence'] = envelope
         if not self.metadata:
             result.pop("metadata")
         if self.project_id is None:

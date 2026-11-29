@@ -1,0 +1,538 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-11-02T07:12:28.245939+00:00",
+  "review_scope": "Current local working tree, including existing modified and untracked files; not a committed release snapshot.",
+  "git_head": "766992358f827f768ba75b8fe70839ca0c97bd7d",
+  "sources": [
+    {
+      "id": "S01",
+      "path": "D:/Documents/GitHub/knowledge-router/README.md",
+      "sha256": "2e29b764cd46722484265812d1911776a99d63a4d16c2362ae10e21c8f7693d5",
+      "line_kind": "original_source_lines",
+      "line_count": 171,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 75
+        }
+      ]
+    },
+    {
+      "id": "S02",
+      "path": "D:/Documents/GitHub/knowledge-router/DESIGN.md",
+      "sha256": "331f39226c56238dcffaa6e3d65c23a2825037849e7b92f648d5a3278e63b140",
+      "line_kind": "original_source_lines",
+      "line_count": 151,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 145
+        }
+      ]
+    },
+    {
+      "id": "S03",
+      "path": "D:/Documents/GitHub/knowledge-router/docs/development-plan.zh.md",
+      "sha256": "41b4cfec6304148782458e6250d591ade80c35e900c089154f0935d2a9429ca7",
+      "line_kind": "original_source_lines",
+      "line_count": 417,
+      "relevant_ranges": [
+        {
+          "start": 17,
+          "end": 145
+        }
+      ]
+    },
+    {
+      "id": "S04",
+      "path": "D:/Documents/GitHub/knowledge-router/docs/data-layer-contract.zh.md",
+      "sha256": "ea5461e2802905823b0a796dc5a0db5fce6afa38ca8328df1385fd1c06dad4ac",
+      "line_kind": "original_source_lines",
+      "line_count": 64,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 64
+        }
+      ]
+    },
+    {
+      "id": "S05",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_sources.py",
+      "sha256": "5b603a17fc7bd8ea6dc26c765a9fa2e44bad596ba8eb6bb72e15a1bd1a735c11",
+      "line_kind": "original_source_lines",
+      "line_count": 402,
+      "relevant_ranges": [
+        {
+          "start": 30,
+          "end": 115
+        },
+        {
+          "start": 151,
+          "end": 209
+        },
+        {
+          "start": 236,
+          "end": 402
+        }
+      ]
+    },
+    {
+      "id": "S06",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_index.py",
+      "sha256": "54c502fd244ce9b8c71c54bf35d16a9986aec9df382106acaf4b0cc587a71718",
+      "line_kind": "original_source_lines",
+      "line_count": 235,
+      "relevant_ranges": [
+        {
+          "start": 15,
+          "end": 37
+        },
+        {
+          "start": 60,
+          "end": 143
+        },
+        {
+          "start": 152,
+          "end": 235
+        }
+      ]
+    },
+    {
+      "id": "S07",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_contract.py",
+      "sha256": "7d8164551bf13b9d296c856a5913b45d49516b56ef199e3d4b25618448202bc3",
+      "line_kind": "original_source_lines",
+      "line_count": 28,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 28
+        }
+      ]
+    },
+    {
+      "id": "S08",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_backends.py",
+      "sha256": "32018a0db56a022382a36992924a154f9520d1f77db4db964848091cee0220a3",
+      "line_kind": "original_source_lines",
+      "line_count": 70,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 70
+        }
+      ]
+    },
+    {
+      "id": "S09",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_retrieval.py",
+      "sha256": "e690be33b60680042740d6111005b6abb472b5e1d51fdaac9651a7f0b7b1a1c3",
+      "line_kind": "original_source_lines",
+      "line_count": 78,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 78
+        }
+      ]
+    },
+    {
+      "id": "S10",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_tools.py",
+      "sha256": "ab70921abf98c2504b7295dc11fa1ae8a93344f893acf37306aef2e27386afc5",
+      "line_kind": "original_source_lines",
+      "line_count": 137,
+      "relevant_ranges": [
+        {
+          "start": 37,
+          "end": 137
+        }
+      ]
+    },
+    {
+      "id": "S11",
+      "path": "D:/Documents/GitHub/knowledge-router/references/research_evidence.md",
+      "sha256": "b1f28cbaabe8c51877d2ae1eb74781c14930f35f8d03bf753975694d34c7ec5e",
+      "line_kind": "original_source_lines",
+      "line_count": 53,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 53
+        }
+      ]
+    },
+    {
+      "id": "S12",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/context_brief.py",
+      "sha256": "f45a12765586db3aa9f44d5c00adba19480a0a862b1aa93e528e32656e66ba6f",
+      "line_kind": "original_source_lines",
+      "line_count": 248,
+      "relevant_ranges": [
+        {
+          "start": 21,
+          "end": 202
+        }
+      ]
+    },
+    {
+      "id": "S13",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/evidence.py",
+      "sha256": "ed72ba06426eedbcc9f50237390340f01422072c43da8f3662e9f7cc0df7484c",
+      "line_kind": "original_source_lines",
+      "line_count": 118,
+      "relevant_ranges": [
+        {
+          "start": 12,
+          "end": 67
+        },
+        {
+          "start": 101,
+          "end": 118
+        }
+      ]
+    },
+    {
+      "id": "S14",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/knowledge_page.py",
+      "sha256": "b0365d460d07796985a89279d02c051250669627795f6f44b6ec882a422fd535",
+      "line_kind": "original_source_lines",
+      "line_count": 832,
+      "relevant_ranges": [
+        {
+          "start": 233,
+          "end": 271
+        },
+        {
+          "start": 436,
+          "end": 528
+        },
+        {
+          "start": 536,
+          "end": 602
+        }
+      ]
+    },
+    {
+      "id": "S15",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/context_compile.py",
+      "sha256": "892e0492cd75949b9d4232156107d1c5ea5561c4b4f2819ae643e7abd65683c0",
+      "line_kind": "original_source_lines",
+      "line_count": 647,
+      "relevant_ranges": [
+        {
+          "start": 405,
+          "end": 409
+        },
+        {
+          "start": 510,
+          "end": 616
+        }
+      ]
+    },
+    {
+      "id": "S16",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/mutation_service.py",
+      "sha256": "e838e903e602d342ba7098f56c0b48e014425e18b37a56d87cc57a67d948ee63",
+      "line_kind": "original_source_lines",
+      "line_count": 40,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 40
+        }
+      ]
+    },
+    {
+      "id": "S17",
+      "path": "D:/Documents/GitHub/knowledge-router/references/research_retrieval_contract.md",
+      "sha256": "bead5c11eed024464a76edb5216fbe8111a9524dda003637eb867ae04a327560",
+      "line_kind": "original_source_lines",
+      "line_count": 69,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 69
+        }
+      ]
+    },
+    {
+      "id": "S18",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/registry.py",
+      "sha256": "aa5c74a34e3cf45dfcb1f1e3438e1a6196fddbdcf830bf87136d62f46b246917",
+      "line_kind": "original_source_lines",
+      "line_count": 676,
+      "relevant_ranges": [
+        {
+          "start": 227,
+          "end": 298
+        },
+        {
+          "start": 363,
+          "end": 405
+        },
+        {
+          "start": 575,
+          "end": 673
+        }
+      ]
+    },
+    {
+      "id": "S19",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/vault_service.py",
+      "sha256": "72cf92a9c5850290308cf9bba79fe538bf20ad3815b345957fd6e830bf685508",
+      "line_kind": "original_source_lines",
+      "line_count": 170,
+      "relevant_ranges": [
+        {
+          "start": 66,
+          "end": 120
+        },
+        {
+          "start": 155,
+          "end": 170
+        }
+      ]
+    },
+    {
+      "id": "S20",
+      "path": "D:/Documents/GitHub/knowledge-router/pyproject.toml",
+      "sha256": "f55ce043b9cbb96117385220601209083ca6a3822f3894d1c36b901f39e7dd61",
+      "line_kind": "original_source_lines",
+      "line_count": 44,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 44
+        }
+      ]
+    },
+    {
+      "id": "S21",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/__init__.py",
+      "sha256": "ef06f5a5904bca02d97b149ab50d3136054e22bc50df7bf4ba8ad25ed85ea04d",
+      "line_kind": "original_source_lines",
+      "line_count": 13,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 13
+        }
+      ]
+    },
+    {
+      "id": "S22",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/evaluate.py",
+      "sha256": "f9331f03c3c1828420cf5961ef097344c7d72adea5741bca16d0ed6c4cfc3fe1",
+      "line_kind": "original_source_lines",
+      "line_count": 176,
+      "relevant_ranges": [
+        {
+          "start": 23,
+          "end": 145
+        }
+      ]
+    },
+    {
+      "id": "S23",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/fts_indexer.py",
+      "sha256": "6ce3ae657a33ac4818cf25b01751bd0e1c177b9c132acebdf6e22e650ac29356",
+      "line_kind": "original_source_lines",
+      "line_count": 1305,
+      "relevant_ranges": [
+        {
+          "start": 98,
+          "end": 118
+        },
+        {
+          "start": 645,
+          "end": 754
+        },
+        {
+          "start": 1161,
+          "end": 1271
+        }
+      ]
+    },
+    {
+      "id": "S24",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/capture_broker.py",
+      "sha256": "92ccaa47678d27f0c251f190801d292f9002ba4fbd6f49acd00eaa43f0db2168",
+      "line_kind": "original_source_lines",
+      "line_count": 790,
+      "relevant_ranges": [
+        {
+          "start": 37,
+          "end": 99
+        },
+        {
+          "start": 566,
+          "end": 628
+        },
+        {
+          "start": 630,
+          "end": 790
+        }
+      ]
+    },
+    {
+      "id": "S25",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/runtime_backup.py",
+      "sha256": "e2caedb58c1b3d0fd694f1aff8f5d7e4ecd4fcf8c9104bb2a747da04d1314ca1",
+      "line_kind": "original_source_lines",
+      "line_count": 561,
+      "relevant_ranges": [
+        {
+          "start": 137,
+          "end": 187
+        },
+        {
+          "start": 326,
+          "end": 425
+        }
+      ]
+    },
+    {
+      "id": "S26",
+      "path": "D:/Documents/GitHub/knowledge-router/EVALUATE.md",
+      "sha256": "23920111f860e03d933d16fd8232a4cbb079ad0fcac9bb2d5dd07f596a8fbf0f",
+      "line_kind": "original_source_lines",
+      "line_count": 527,
+      "relevant_ranges": [
+        {
+          "start": 510,
+          "end": 527
+        }
+      ]
+    },
+    {
+      "id": "S27",
+      "path": "C:/Users/ZOZN109/.codex/skills/knowledge-router/SKILL.md",
+      "sha256": "4c89847660ee7716494c77e3c644214f0ffa520964860717e4e853ac8a24580d",
+      "line_kind": "original_source_lines",
+      "line_count": 46,
+      "relevant_ranges": [
+        {
+          "start": 1,
+          "end": 45
+        }
+      ]
+    },
+    {
+      "id": "S28",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_commands.py",
+      "sha256": "cd2c665691246416c0e9071074787c32c7aff0ea1411f3a4179b94271d7f3b16",
+      "line_kind": "original_source_lines",
+      "line_count": 167,
+      "relevant_ranges": [
+        {
+          "start": 12,
+          "end": 83
+        },
+        {
+          "start": 85,
+          "end": 167
+        }
+      ]
+    }
+  ],
+  "validation": {
+    "pytest": {
+      "command": "python -m pytest",
+      "passed": 525,
+      "duration_seconds": 189.38,
+      "exit_code": 0
+    },
+    "ruff": {
+      "command": "python -m ruff check scripts tests integrations",
+      "exit_code": 0,
+      "result": "All checks passed!"
+    },
+    "not_run": [
+      "production Vault inspection",
+      "private research-library inspection",
+      "host live-session injection",
+      "remote notification delivery",
+      "large-corpus benchmark",
+      "fresh six-format OCR/QMD integration"
+    ]
+  },
+  "reproductions": [
+    {
+      "id": "R1",
+      "kind": "isolated controlled concurrent interleaving",
+      "modules": [
+        "S05",
+        "S06"
+      ],
+      "steps": [
+        "Create three unchanged temporary Markdown originals seed.md, a.md, b.md; mirror seed.md.",
+        "Start two threads; synchronize their first load_manifest so both read the same initial manifest.",
+        "Allow A to finish mirror_documents([a], mirror); delay only B manifest os.replace until A has finished. File payloads are not altered by hooks.",
+        "Allow B to finish mirror_documents([b], mirror); read final manifest."
+      ],
+      "observed": {
+        "A": {
+          "processed": 1,
+          "incomplete": false,
+          "errors": []
+        },
+        "B": {
+          "processed": 1,
+          "incomplete": false,
+          "errors": []
+        },
+        "active_after": [
+          "seed.md",
+          "b.md"
+        ],
+        "original_source_bytes_unchanged": true
+      },
+      "interpretation": "No enforced per-library single-writer boundary. A registration can be overwritten under concurrent use; the documented single-writer precondition remains relevant. Originals remain intact. An uncoordinated trial instead saw a Windows replacement denial for one writer."
+    },
+    {
+      "id": "R2",
+      "kind": "isolated source-version binding scenario",
+      "modules": [
+        "S14",
+        "S15"
+      ],
+      "steps": [
+        "Create a temporary Vault source Area/Decision.md with line 2: The approved budget is 100.",
+        "Register a Context scoped to Area; author a sourced claim quoting budget 100 at L2.",
+        "Change source L2 to The approved budget is 200. before publish_page.",
+        "Publish the original draft; load registered citation and page_status."
+      ],
+      "observed": {
+        "publication": "published",
+        "draft_basis_sha256": "3319a49d45cd3fb1a5d641c1f02419f30d1061b59de880ac5cfb789336fd8884",
+        "registered_citation_sha256": "c50cffc94b9a790d36c0effc3d0dc999b2f008623feaf30686daf57a55f1c9e8",
+        "claim_text": "The approved budget is 100.",
+        "current_source_line_2": "The approved budget is 200.",
+        "page_status": {
+          "drift_count": 0,
+          "citation_drift_count": 0,
+          "stale": false,
+          "scope_changed": false
+        }
+      },
+      "interpretation": "Publication attaches current source checksums without requiring the draft authoring basis. This is a provenance-version gap, independent of semantic support assessment."
+    }
+  ],
+  "actions": {
+    "implementation_modified": false,
+    "production_sources_modified": false,
+    "production_registry_or_policy_modified": false,
+    "git_commit_or_push": false,
+    "artifacts_created": [
+      "docs/product-architecture-review-2026-11-02.zh.md",
+      "docs/product-architecture-review-2026-11-02.evidence.json"
+    ]
+  },
+  "review_artifact": {
+    "path": "D:/Documents/GitHub/knowledge-router/docs/product-architecture-review-2026-11-02.zh.md",
+    "sha256": "6b0966fb65f7a1ebd2369d61faaa3df5191b5f1ea58f98ead55924691a22ffd5",
+    "line_kind": "original_markdown_lines"
+  }
+}

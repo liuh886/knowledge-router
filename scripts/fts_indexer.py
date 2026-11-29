@@ -915,14 +915,20 @@ def read_index_source(
     root = vault_root.expanduser().resolve()
     source = root / relative_path
     stale = True
+    source_state = 'unreadable'
     if _is_eligible(source, root):
         try:
             source_bytes = secure_read_bytes(root, relative_path)
             stale = hashlib.sha256(source_bytes).hexdigest() != str(row["checksum"])
-        except OSError:
+            if not stale and source_bytes.decode('utf-8-sig') != str(row['content']):
+                raise RuntimeError('Index text disagrees with its verified source; rebuild the index')
+            source_state = 'changed' if stale else 'current'
+        except FileNotFoundError:
+            source_state = 'missing'
+        except (OSError, ValueError):
             stale = True
     lines = str(row["content"] or "").splitlines()[:max_lines]
-    return {
+    result = {
         "vault_id": vault_id,
         "title": str(row["title"]),
         "path": str(row["path"]),
@@ -931,8 +937,12 @@ def read_index_source(
         "source_sha256": str(row["checksum"]),
         "index_generation": actual_generation,
         "stale": stale,
+        "source_status": source_state,
         "excerpt": "\n".join(lines),
     }
+    from evidence_contract import text_evidence
+    result['evidence'] = text_evidence(result, root, collection_id=_metadata_values['vault_id'])
+    return result
 
 
 def _clean_cjk_run(run: str) -> str:
@@ -1240,12 +1250,20 @@ def search_index(
             )
             relative_path = str(row["path"])
             stale = False
+            source_state = 'unverified'
             if resolved_root is not None:
                 try:
                     source_bytes = secure_read_bytes(resolved_root, relative_path)
                     stale = hashlib.sha256(source_bytes).hexdigest() != str(row["checksum"])
+                    if not stale and source_bytes.decode('utf-8-sig') != content:
+                        raise RuntimeError('Index text disagrees with its verified source; rebuild the index')
+                    source_state = 'changed' if stale else 'current'
+                except FileNotFoundError:
+                    stale = True
+                    source_state = 'missing'
                 except (OSError, ValueError):
                     stale = True
+                    source_state = 'unreadable'
             results.append(
                 {
                     "vault_id": vault_id,
@@ -1256,12 +1274,18 @@ def search_index(
                     "source_sha256": str(row["checksum"]),
                     "index_generation": actual_generation,
                     "stale": stale,
+                    "source_status": source_state,
                     "excerpt": excerpt,
                     "score": round(
                         quality[0] * 1000 + quality[1] * 100 + quality[2] * 10 + quality[3],
                         6,
                     ),
                 }
+            )
+            from evidence_contract import text_evidence
+            results[-1]['evidence'] = text_evidence(
+                results[-1], resolved_root or Path(_metadata_values['vault_root']),
+                collection_id=_metadata_values['vault_id'],
             )
         return results
     except sqlite3.Error as exc:

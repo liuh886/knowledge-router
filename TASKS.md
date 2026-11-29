@@ -3,6 +3,31 @@
 This is the portable status for the packaged release. It distinguishes proven local behavior
 from host-specific activation gates.
 
+## 2026-11-29 — 0.3.0 engineering closure & `200_Area` Forest (Context Engineering)
+
+- [x] **Forest container (`kr forest`)**: per-note YAML frontmatter `type: branch` opt-in across `200_Area/<Tree>/` (excluding `Biography/`, `Investment/`, and unmigrated notes); hierarchical `##`–`######` branches where terminal sections are leaves (`section_path`, `heading_level`); non-blocking speaking-duration linting (`cjk=300_cpm`, `en=150_wpm`, 120–250 CJK char target); ephemeral stdout-only `forest assemble`; shared `kr query --forest [--tree]` RRF integration.
+- [x] **Single-transaction batch migration**: `kr forest add-branch --body` creates a full multi-section `type: branch` chapter in one `create_new` broker plan and single `sync_vault`.
+- [x] **Broker contract alignment**: ratified scoped Schema 3 `replace_existing` for verified `type: branch` notes under `append-create` in [safety_contract.md](references/safety_contract.md) and bumped package/runtime release to `0.3.0`.
+- **Explicitly frozen / deferred**: `KR-N4` (Knowledge Pages expansion), `KR-N5` (Ownly MCP adapter), vector DBs, and background daemons; next priority is Batch C real-world Agent E2E validation + migrating `218_Professional`, `233_Tech_note`, and selective `230_Market` notes.
+
+## 2026-11-01 — persistent evidence layer and retrieval independence
+
+- [x] Define backend-neutral SearchBackend/SearchCandidate/SearchBatch; isolate QMD commands and URI/score handling in adapters. Discovery/resolution accepts lexical, semantic and graph candidates without requiring literal query matches.
+- [x] Persist version-bound chunk identities and a rebuildable catalog/SQLite FTS index; incrementally update changed/deactivated sources, reuse unchanged generations, and explicitly rebuild existing mirrors without parsing originals.
+- [x] Queries verify bounded candidate sources only, with per-query source reuse, strict index/manifest integrity and explicit freshness/count scopes. Existing research evaluation/synthesis uses the same source-bound cards across backends.
+- [x] 20 added cases, final full suite 517 passed; actual QMD/Office/PDF/OCR integration passed. A 64-document synthetic comparison reduced original reads 64 -> 1 per query, with identical hit source. No production library indexing or model download.
+
+Contract: [research retrieval](references/research_retrieval_contract.md). Real vector/graph deployment remains optional future adapter work; only the interchangeable interface was exercised for those engines.
+
+## 2026-11-01 — literature-research absorption completed
+
+- [x] Absorb Quick/Deep, eight-stage research, counterevidence, evidence relations and writing review into KR's own progressive references; three templates and the optional CCUS concept map live under assets/research.
+- [x] Unify five tool capabilities under `research mirror|search|extract|synthesize|office` with verified source/locator status, content-hash incremental projections and optional QMD BM25 candidates. Fix default years/pages, unsupported Office parsing and lexical-match truth claims.
+- [x] Isolated behavior and actual PDF/Office/OCR/QMD integration passed; final full suite 497 passed. No production Vault/source/Context/policy mutation or model download.
+- [x] Update the installed KR launcher description/instructions and retire the independent literature skill into a content-verified external archive. Gemini's skills directory is a shared alias, not a second physical skill copy.
+
+Details: [absorption record](docs/literature-absorption-2026-11-01.zh.md), [research protocol](references/research_protocol.md), EVALUATE. Research judgments remain Agent-authored; existing data-foundation work below is unchanged.
+
 ## Current execution queue — data foundation, 2026-10-25
 
 Authority: [current data-layer plan](docs/development-plan.zh.md#2026-10-25-基础数据层收敛当前执行计划) and [data contract](docs/data-layer-contract.zh.md).
@@ -503,3 +528,22 @@ Next independent design gate: incremental indexing must prove how external edits
 - [x] Production derived index verified: 2,370 notes, valid byte receipt, fresh source-backed searches; state policy unchanged.
 
 Remaining: reducing full source verification requires a separately proven change-journal design; no metadata-only skip or unrequested background service.
+# 2026-11-02 — approved batch A: consistency and frozen runtime
+
+- [x] Preserve the existing worktree and create a verified pre-change source checkpoint.
+- [x] Serialize research mirror/index publication with one cross-process library lock.
+- [x] Validate knowledge-page authoring source/scope basis; disclose omitted and legacy bases.
+- [x] Disclose document-hit semantics and required-evidence coverage; time source verification.
+- [x] Implement content-addressed build/verify/activation/rollback and generated bootstrap.
+- [x] Exercise frozen retrieval, source edits, corrupt-active rollback, failure preservation and interface parity in isolation.
+- [x] Final complete regression (546 passed), targeted runtime follow-up (17 passed), and verified local activation/rollback; receipt and outcome in EVALUATE.
+
+Next batch: shared evidence contracts and scoped query adapters, then real Agent task acceptance.
+# 2026-11-02 — approved batch B: shared evidence
+
+- [x] Define common source/version/locator, quotation identity and independent status contract.
+- [x] Adapt Vault, live Context, research and repository evidence while retaining legacy fields/ranking.
+- [x] Add explicit multi-scope query, reciprocal-rank fusion, partial-result diagnostics and full JSON budget.
+- [x] Add registered-origin/version-checked expansion with neighboring native units and Excel coordinate context.
+- [x] Targeted compatibility, scope/budget/error, anti-fabrication and native PDF/OfficeCLI tests.
+- [x] Complete end-of-batch regression (final post-fix: 570 passed), then verify frozen mixed-source/native expansion, refusal exit codes, selection/rollback and local activation.

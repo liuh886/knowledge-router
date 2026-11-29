@@ -170,6 +170,14 @@ def _windows_open_raw(
     while True:
         handle = _create_file(str(path), access, share, None, disposition, flags, None)
         if handle != _INVALID_HANDLE_VALUE:
+            # Cloud sync services (e.g. Google Drive / OneDrive) on Windows may temporarily
+            # hard-link files during upload/snapshot staging. If time remains, retry.
+            if not directory and not allow_hardlinks and time.monotonic() < deadline:
+                info = _windows_information(handle)
+                if info.number_of_links > 1:
+                    _close_handle(handle)
+                    time.sleep(0.05)
+                    continue
             break
         error = ctypes.get_last_error()
         if error not in {32, 33} or time.monotonic() >= deadline:
@@ -267,6 +275,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         exclusive_readers: bool = False,
         name: str | None = None,
         allow_hardlinks: bool = False,
+        retry_seconds: float | None = None,
     ) -> int:
         if writable and allow_hardlinks:
             raise ValueError("Hardlink permission is restricted to read-only source handles")
@@ -278,6 +287,8 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         }:
             raise ValueError(f"Unsafe sibling filename: {target_name}")
         target_path = self.parent / target_name
+        if retry_seconds is None:
+            retry_seconds = float(os.environ.get("KNOWLEDGE_ROUTER_IO_RETRY_SECONDS", "1.5" if os.name == "nt" else "0.0"))
         if os.name == "nt":
             access = _GENERIC_READ | (_GENERIC_WRITE if writable else 0)
             share = (
@@ -293,6 +304,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
                 share=share,
                 disposition=_OPEN_EXISTING,
                 directory=False,
+                retry_seconds=retry_seconds,
                 allow_hardlinks=allow_hardlinks,
             )
             flags = os.O_RDWR if writable else os.O_RDONLY
@@ -351,11 +363,22 @@ class SecureParent(AbstractContextManager["SecureParent"]):
             raise
         return descriptor
 
-    def read_bytes(self, *, name: str | None = None, allow_hardlinks: bool = False) -> bytes:
+    def read_bytes(
+        self,
+        *,
+        name: str | None = None,
+        allow_hardlinks: bool = False,
+        retry_seconds: float | None = None,
+    ) -> bytes:
         """Read one validated sibling while reusing this live parent guard."""
         if not self._handles and not self._fds:
             raise RuntimeError("Reading requires an active directory guard")
-        descriptor = self.open_existing(writable=False, name=name, allow_hardlinks=allow_hardlinks)
+        descriptor = self.open_existing(
+            writable=False,
+            name=name,
+            allow_hardlinks=allow_hardlinks,
+            retry_seconds=retry_seconds,
+        )
         try:
             chunks: list[bytes] = []
             while chunk := os.read(descriptor, 1024 * 1024):

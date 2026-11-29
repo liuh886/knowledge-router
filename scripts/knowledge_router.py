@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ruff: noqa: E402
 """One-command, source-cited Vault interface with explicit mutation policies."""
 
 from __future__ import annotations
@@ -16,6 +17,17 @@ from typing import Any
 # Ensure package directory is on sys.path for sibling imports when loaded via console script
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from runtime_release import add_runtime_commands, dispatch_packaged, run_runtime_command, runtime_info
+
+if __name__ == '__main__' or __package__:
+    try:
+        dispatched = dispatch_packaged(__file__, packaged=bool(__package__))
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        print(f'KnowledgeRouter runtime refused: {error}', file=sys.stderr)
+        raise SystemExit(2)
+    if dispatched is not None:
+        raise SystemExit(dispatched)
 
 from capture_broker import create_capture_plan, load_capture_plan
 from context_assembler import assemble_decision_context
@@ -46,6 +58,7 @@ from maintenance_cycle import (
 )
 from due_time import resolve_due_time
 from evidence import EvidenceRecord, merge_evidence
+from evidence_commands import add_evidence_commands, run_evidence_command
 from fts_indexer import audit_index, scan_notes
 from link_convergence import converge_targets, format_convergence, stage_missing_note
 from knowledge_page import (
@@ -56,6 +69,7 @@ from knowledge_page import (
     format_page_pack,
     load_pages,
     page_status,
+    prepare_page_basis,
     publish_page,
 )
 from link_graph import context_links, format_context_links
@@ -84,7 +98,9 @@ from secure_io import secure_read_bytes
 from scaffold import scaffold_symbiotic_vault
 from taxonomy_scanner import scan_taxonomy
 from text_budget import budget_brief
+from forest_commands import add_forest_commands, run_forest_command
 from memory_commands import add_memory_commands, run_memory_command
+from research_commands import add_research_commands, run_research_command
 from memory_service import plan_summary
 from mutation_service import commit_and_refresh
 from vault_doctor import (
@@ -103,7 +119,7 @@ from vault_service import (
 )
 
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 
 def _emit(value: object, *, json_output: bool, message: str | None = None) -> None:
@@ -200,6 +216,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-root", type=Path, help="Override external derived-data root")
     sub = parser.add_subparsers(dest="command", required=True)
+    add_runtime_commands(sub)
+    add_evidence_commands(sub)
 
     attach = sub.add_parser("attach", help="Attach and index a Vault without changing it")
     attach.add_argument("path", type=Path)
@@ -456,8 +474,14 @@ def _parser() -> argparse.ArgumentParser:
     page_publish.add_argument("--overwrite", action="store_true")
     page_publish.add_argument("--title")
     page_publish.add_argument("--page-type")
+    page_publish.add_argument("--expected-source-snapshot", help="Snapshot returned by contexts page basis before authoring")
     page_publish.add_argument("--vault")
     page_publish.add_argument("--json", action="store_true")
+    page_basis = page_sub.add_parser("basis", help="Freeze knowledge-page source versions before authoring")
+    page_basis.add_argument("selector")
+    page_basis.add_argument("--content-file", type=Path, help="Optional draft to include citations outside the Context")
+    page_basis.add_argument("--vault")
+    page_basis.add_argument("--json", action="store_true")
     page_list = page_sub.add_parser("list")
     page_list.add_argument("--vault")
     page_list.add_argument("--json", action="store_true")
@@ -578,14 +602,22 @@ def _parser() -> argparse.ArgumentParser:
     checkpoint.add_argument("--label")
     checkpoint.add_argument("--json", action="store_true")
 
+    add_forest_commands(sub)
     add_memory_commands(sub)
+    add_research_commands(sub)
     return parser
 
 
 def main() -> int:
     args = _parser().parse_args()
     try:
+        if args.command == 'runtime':
+            return run_runtime_command(args)
+        if args.command == "research":
+            return run_research_command(args)
         registry = VaultRegistry(args.state_root)
+        if args.command in {'query', 'evidence'}:
+            return run_evidence_command(args, registry)
         if args.command == "scaffold":
             res = scaffold_symbiotic_vault(
                 args.path,
@@ -665,6 +697,8 @@ def main() -> int:
             config = configs[0]
         else:
             config = registry.resolve(getattr(args, "vault", None))
+        if args.command == "forest":
+            return run_forest_command(args, registry, config, _emit)
         if args.command in {"triage", "contact", "inbox", "streams"}:
             return run_memory_command(args, registry, config, _emit)
         if args.command == "backup":
@@ -698,6 +732,7 @@ def main() -> int:
                 "enabled": None,
                 "enabled_reason": "Router is opt-in per invocation; Ductor activation is separate",
                 **runtime,
+                "release": runtime_info(__file__),
             }
             _emit(result, json_output=args.json)
         elif args.command == "sync":
@@ -1011,6 +1046,14 @@ def main() -> int:
                 )
                 return 0
             elif args.context_command == "page":
+                if args.page_command == "basis":
+                    draft = ''
+                    if args.content_file:
+                        draft_path = args.content_file.expanduser().absolute()
+                        draft = secure_read_bytes(draft_path.parent, draft_path.name).decode('utf-8-sig')
+                    result = prepare_page_basis(registry, config, args.selector, draft_text=draft)
+                    _emit(result, json_output=args.json)
+                    return 0
                 if args.page_command == "publish":
                     draft_path = args.content_file.expanduser().absolute()
                     draft = secure_read_bytes(draft_path.parent, draft_path.name).decode(
@@ -1026,6 +1069,7 @@ def main() -> int:
                         overwrite=args.overwrite,
                         title=args.title,
                         page_type=args.page_type,
+                        expected_source_snapshot=args.expected_source_snapshot,
                     )
                     _emit(
                         published,
@@ -1034,7 +1078,7 @@ def main() -> int:
                             f"已发布知识页 v{published['version']}：{published['path']}\n"
                             f"主张 {published['claim_count']} 条 "
                             f"（{published['claims_by_kind']}）· 引用 "
-                            f"{published['citation_count']} 处 · 未碰 Vault"
+                            f"{published['citation_count']} 处 · 编写依据 {published['basis']}"
                         ),
                     )
                     return 0

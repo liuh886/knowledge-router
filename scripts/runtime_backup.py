@@ -35,7 +35,7 @@ _PLAN_RE = re.compile(r"plan\.[A-Za-z0-9._-]{1,128}\.json")
 _EVENT_RE = re.compile(r"context-event\.[a-f0-9]{32}\.(plan|applied|completed)\.json")
 _WORKFLOW_RE = re.compile(r"workflow\.[a-f0-9]{64}\.json")
 
-_SOURCE_ALLOWED_DIRS = {"scripts", "tests", "integrations", "references", "docs"}
+_SOURCE_ALLOWED_DIRS = {"scripts", "tests", "integrations", "references", "docs", "assets"}
 _SOURCE_ALLOWED_SUFFIXES = {".py", ".md", ".json"}
 _SOURCE_ALLOWED_ROOT_FILES = {
     "SKILL.md",

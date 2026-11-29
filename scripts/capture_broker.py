@@ -16,8 +16,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator, Protocol
 
+from forest_parser import EXCLUDED_TREE_DIRS, FOREST_ROOT_DIR, is_forest_branch
 from registry import FileLock, VaultConfig, VaultRegistry
-from secure_io import SecureParent, secure_read_bytes
+from secure_io import SecureParent, secure_read_bytes, validate_relative_path
 from text_document import newline_style as _newline_style
 
 _PLAN_SCHEMA = 3
@@ -200,6 +201,29 @@ def _registered_context(
 def _safe_destination(vault_root: Path, relative_path: str) -> Path:
     with SecureParent(vault_root, relative_path) as parent:
         return parent.path
+
+
+def _is_verified_forest_branch(root: Path, relative_path: str) -> bool:
+    """Allow scoped `replace_existing` only for direct `type: branch` notes under 200_Area/<Tree>/."""
+    try:
+        parts = validate_relative_path(relative_path).parts
+    except ValueError:
+        return False
+    if len(parts) != 3 or parts[0] != FOREST_ROOT_DIR:
+        return False
+    tree_name, branch_name = parts[1], parts[2]
+    if (
+        tree_name in EXCLUDED_TREE_DIRS
+        or tree_name.startswith((".", "_"))
+        or branch_name.startswith((".", "_"))
+        or not branch_name.casefold().endswith(".md")
+    ):
+        return False
+    try:
+        raw_branch = secure_read_bytes(root, relative_path)
+    except (OSError, ValueError, PermissionError):
+        return False
+    return is_forest_branch(raw_branch)
 
 
 def _read_descriptor(descriptor: int) -> bytes:
@@ -710,7 +734,14 @@ def commit_capture_plan(
         else:
             plan = _load_capture_plan_from_guard(state_guard, plan_or_id)
         _validate_plan(plan, check_expiry=False)
-        if plan.action == "replace_existing" and config.write_policy != "reviewed-edit":
+        if plan.action == "replace_existing" and not (
+            config.write_policy == "reviewed-edit"
+            or (
+                config.write_policy == "append-create"
+                and _is_verified_forest_branch(root, plan.relative_path)
+                and is_forest_branch(plan.payload)
+            )
+        ):
             raise PermissionError("Full document edits require --write-policy reviewed-edit")
         if plan.vault_id != config.id:
             raise PermissionError("Capture plan belongs to a different Vault")
@@ -718,10 +749,16 @@ def commit_capture_plan(
         with FileLock(state / ".capture.lock", timeout=30, pinned_parent=state_guard):
             # A command may have waited while another process revoked its policy.
             current = registry.resolve(config.id)
+            forest_scoped = (
+                plan.action == "replace_existing"
+                and current.write_policy == "append-create"
+                and _is_verified_forest_branch(root, plan.relative_path)
+                and is_forest_branch(plan.payload)
+            )
             allowed = (
-                {"reviewed-edit"}
-                if plan.action == "replace_existing"
-                else {"append-create", "reviewed-edit"}
+                {"reviewed-edit", "append-create"}
+                if forest_scoped or plan.action != "replace_existing"
+                else {"reviewed-edit"}
             )
             if current.write_policy not in allowed or current.root_path != root:
                 raise PermissionError("Vault mutation policy or binding changed before commit")

@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-11-02T10:06:02.835534+00:00",
+  "prd_path": "D:/Documents/GitHub/knowledge-router/docs/PRD.md",
+  "prd_sha256": "ae2af797e70e006f5a25c64ed0b8441b9278dcfcc54ee561171d267794bfd3ba",
+  "active_version": "0.2.2",
+  "active_release_fingerprint": "500751bc745dad008dce0bab704c16d26f79805c8c60c75e98d4757034ae1b55",
+  "sources": [
+    {
+      "id": "S01",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_commands.py",
+      "sha256": "05d36910bcf7c76145612036cc931b2d2b6ea99c9e91c7561e02db9b6936afe8",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 1,
+        "end": 180
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S02",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_tools.py",
+      "sha256": "fdc7a1eb86a133cff27a81b9fca97b543e73e229bd0a94c0d09230b5656874e2",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 1,
+        "end": 142
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S03",
+      "path": "D:/Documents/GitHub/knowledge-router/references/research_evidence.md",
+      "sha256": "b1f28cbaabe8c51877d2ae1eb74781c14930f35f8d03bf753975694d34c7ec5e",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 1,
+        "end": 53
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S04",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/research_sources.py",
+      "sha256": "929475c54e6e5474d4af5e82e8f8d645953f0389807d916b85d3fb7bc34c3469",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 1,
+        "end": 436
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S05",
+      "path": "D:/Documents/GitHub/knowledge-router/references/evidence_contract.md",
+      "sha256": "f685c7611bd7f3cc6e914f397874178e2a3f436d07e009096eddd042960f8a1a",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 1,
+        "end": 109
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S06",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/evidence_expand.py",
+      "sha256": "39b65b5386f5919b58889502b9546d7cb7c6ae7e002a9b6aad51c244d86e2d79",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 1,
+        "end": 197
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S07",
+      "path": "D:/Documents/GitHub/knowledge-router/references/research_protocol.md",
+      "sha256": "8d8b848e0cdac98dbd9f4a3af16aae320834740eb249522b6c87a274e4bca3e1",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 1,
+        "end": 97
+      },
+      "matches_active_release_bytes": false
+    }
+  ],
+  "validation": {
+    "parsed_command_count": 25,
+    "commands": [
+      "kr research attach D:/ResearchMirrors/CCUS --name ccus --sources D:/ResearchSources/CCUS --backend sqlite --json",
+      "kr research list --json",
+      "kr research mirror --lib ccus --json",
+      "kr research index --lib ccus --status --json",
+      "kr research mirror --sources D:/ResearchSources/report.pdf --mirror-dir D:/ResearchMirrors/one-report --json",
+      "kr research search 研究关键词 --mirror-dir D:/ResearchMirrors/one-report --json",
+      "kr research search 运输成本 --lib ccus -n 10 --json",
+      "kr research extract CHUNK_ID --lib ccus --json",
+      "kr research expand CHUNK_ID --lib ccus --before 1 --after 1 --max-chars 6000 --json",
+      "kr research extract DOC_ID --lib ccus --page 15 --json",
+      "kr research extract DOC_ID --lib ccus --locator /body/p[2] --json",
+      "kr research extract DOC_ID --lib ccus --locator /Sheet1/B2 --json",
+      "kr research search CO2 transport cost distance --lib ccus -n 10 --json",
+      "kr research search 运输距离 规模利用率 --lib ccus -n 10 --json",
+      "kr research search transport cost sensitivity uncertainty --lib ccus -n 10 --json",
+      "kr research extract CHUNK_ID --lib ccus --json",
+      "kr research synthesize --claim 运输距离如何影响成本 --evidence-file D:/ResearchOutputs/evidence.json --lib ccus --markdown",
+      "kr research office inspect D:/ResearchDrafts/paper.docx --json",
+      "kr research office verify D:/ResearchDrafts/paper.docx --lib ccus --limit 15 --json",
+      "kr research office inspect D:/ResearchSources/slides.pptx --json",
+      "kr research office inspect D:/ResearchSources/data.xlsx --json",
+      "kr query 运输成本 --vault VAULT_NAME --lib ccus --budget-tokens 4000 --json",
+      "kr query 研究问题 --lib ccus --lib REPORTS_LIBRARY --json",
+      "kr query 项目问题 --vault VAULT_NAME --projects --json",
+      "kr evidence expand --record-file D:/ResearchOutputs/query.json --evidence-id EVIDENCE_ID --json"
+    ],
+    "help_checked": [
+      "research --help",
+      "research expand --help",
+      "query --help",
+      "research synthesize --help"
+    ],
+    "scope": "Documentation-only validation; data commands were parsed, not executed. No source library or Vault was modified."
+  }
+}

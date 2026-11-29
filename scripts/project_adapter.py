@@ -626,6 +626,22 @@ def list_projects(registry: VaultRegistry, config: VaultConfig) -> list[dict[str
         connection.close()
 
 
+def project_document_root(registry, config, repo_id, project_id, relative):
+    """Resolve only a document already selected by the registered project catalog."""
+    connection, _ = _connect_catalog(registry, config)
+    try:
+        row = connection.execute(
+            'SELECT p.root FROM projects p JOIN documents d ON d.repo_id=p.repo_id '
+            'WHERE d.repo_id=? AND d.project_id=? AND d.path=?',
+            (repo_id, project_id, relative),
+        ).fetchone()
+        if row is None:
+            raise ValueError('Evidence document is not in the registered project catalog')
+        return Path(str(row['root']))
+    finally:
+        connection.close()
+
+
 def project_status(registry: VaultRegistry, config: VaultConfig) -> dict[str, Any]:
     result: dict[str, Any] = {
         "vault_id": config.id,
@@ -748,11 +764,27 @@ def search_projects(
         for score, row in ranked[:limit]:
             excerpt, line_start, line_end = _excerpt(str(row["content"]), terms)
             stale = False
+            source_state = 'unverified'
             try:
                 payload = _read_project_document(Path(str(row["repo_root"])), str(row["path"]))
                 stale = hashlib.sha256(payload).hexdigest() != str(row["checksum"])
+                if not stale and payload.decode('utf-8-sig') != str(row['content']):
+                    raise RuntimeError('Project projection text disagrees with its verified source; rebuild it')
+                source_state = 'changed' if stale else 'current'
+            except FileNotFoundError:
+                stale = True
+                source_state = 'missing'
             except (OSError, ValueError):
                 stale = True
+                source_state = 'unreadable'
+            from evidence_contract import text_evidence
+            envelope = text_evidence(
+                {'path': str(row['path']), 'content_hash': str(row['checksum']),
+                 'line_start': line_start, 'line_end': line_end, 'excerpt': excerpt,
+                 'source_status': source_state, 'index_generation': metadata['generation']},
+                Path(str(row['repo_root'])), kind='repository', collection_id=config.id,
+                native_id=str(row['repo_id']), project_id=str(row['project_id']),
+            )
             results.append(
                 EvidenceRecord(
                     source_type="repository",
@@ -767,6 +799,7 @@ def search_projects(
                     stale=stale,
                     excerpt=excerpt,
                     score=round(score, 6),
+                    envelope=envelope,
                     metadata={
                         "repo_root": str(row["repo_root"]),
                         "remote": str(row["remote"]),

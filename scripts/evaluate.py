@@ -47,6 +47,8 @@ def run_benchmark(
         "stale",
     )
     source_checks: list[bool] = []
+    required_count = required_hits = required_cases = 0
+    current_source_checks: list[bool] = []
 
     for case in cases:
         results = search_index(
@@ -57,6 +59,8 @@ def run_benchmark(
             vault_root=vault_root,
         )
         paths = [str(item["path"]) for item in results]
+        if vault_root is not None:
+            current_source_checks.extend(not item['stale'] for item in results)
         source_checks.extend(
             all(field in item for field in source_fields)
             and bool(item["vault_id"] or vault_root is not None)
@@ -82,11 +86,19 @@ def run_benchmark(
             difficulty[str(case.get("difficulty", "unknown"))].append(
                 (hit, 1 / rank if rank else 0.0)
             )
+            if 'required_paths' in case:
+                required = set(case['required_paths'])
+                if not required:
+                    raise ValueError('required_paths must contain at least one required source')
+                required_cases += 1
+                required_count += len(required)
+                required_hits += len(required & set(paths))
         evidence.append({"id": case["id"], "rank": rank, "paths": paths})
 
     for case in cases:
         search_index(
-            index_path, str(case["query"]), limit=limit, excerpt_chars=excerpt_chars
+            index_path, str(case["query"]), limit=limit, excerpt_chars=excerpt_chars,
+            vault_root=vault_root,
         )
     latencies: list[float] = []
     per_case_latencies: dict[str, list[float]] = defaultdict(list)
@@ -94,7 +106,8 @@ def run_benchmark(
         for case in cases:
             started = time.perf_counter()
             search_index(
-                index_path, str(case["query"]), limit=limit, excerpt_chars=excerpt_chars
+                index_path, str(case["query"]), limit=limit, excerpt_chars=excerpt_chars,
+                vault_root=vault_root,
             )
             elapsed = (time.perf_counter() - started) * 1000
             latencies.append(elapsed)
@@ -102,6 +115,11 @@ def run_benchmark(
     ordered = sorted(latencies)
     p95 = ordered[max(0, math.ceil(len(ordered) * 0.95) - 1)]
     metrics: dict[str, Any] = {
+        "document_hit_rate_at_k": _ratio(positive_hits, positive_count),
+        "required_evidence_coverage": required_hits / required_count if required_count else None,
+        "required_evidence_cases": required_cases,
+        "source_current_rate": _ratio(sum(current_source_checks), len(current_source_checks))
+        if vault_root is not None else None,
         "recall_at_k": _ratio(positive_hits, positive_count),
         "mrr": _ratio(reciprocal_rank, positive_count),
         "abstention_precision": _ratio(abstention_hits, abstention_count),
@@ -132,7 +150,22 @@ def run_benchmark(
         checks[f"difficulty_recall_at_k.{key}"] = float(
             metrics["by_difficulty"].get(key, {}).get("recall_at_k", 0.0)
         ) >= float(threshold)
+    if 'required_evidence_coverage' in thresholds:
+        checks['required_evidence_coverage'] = bool(required_count and
+            required_hits / required_count >= float(thresholds['required_evidence_coverage']))
+    if 'source_current_rate' in thresholds:
+        checks['source_current_rate'] = bool(vault_root is not None and
+            metrics['source_current_rate'] >= float(thresholds['source_current_rate']))
     return {
+        "schema_version": 2,
+        "latency_scope": "in_process_search_with_source_verification" if vault_root else "in_process_index_search_only",
+        "metric_definitions": {
+            "recall_at_k": "Compatibility alias of document_hit_rate_at_k: any expected_path hit, not evidence recall.",
+            "source_coverage": "Required citation fields present; not semantic support or evidence completeness.",
+            "required_evidence_coverage": "Fraction of explicit required_paths retrieved; null when not annotated.",
+            "abstention_precision": "Compatibility name: fraction of abstention cases returning no documents.",
+            "latency": "Warm in-process search, includes source hash I/O only when vault_root is supplied; excludes CLI startup.",
+        },
         "passed": all(checks.values()),
         "checks": checks,
         "metrics": metrics,

@@ -1,0 +1,15 @@
+{
+  "差价合约": ["CCfD", "Carbon Contracts for Difference", "strike price"],
+  "储层成本": ["Cost of CO2 Storage", "storage economics", "well cost", "injection cost"],
+  "封存成本": ["storage CAPEX", "breakeven storage cost", "GCOST"],
+  "长期责任": ["Long-Term Stewardship", "post-closure liability", "closure certificate"],
+  "责任转移": ["transfer of liability", "post-closure stewardship", "statutory transfer"],
+  "商业模式": ["Business Models for CCS Hubs", "fee-for-service", "anchor tenant", "risk allocation"],
+  "税收抵免": ["45Q", "tax credit", "IRS", "recapture"],
+  "碳税": ["carbon tax"],
+  "监测": ["monitoring", "MMV", "measurement, monitoring and verification", "pressure plume"],
+  "跨境": ["cross-border transport", "London Protocol", "bilateral agreement"],
+  "水泥": ["cement", "clinker", "calcination", "Norcem Brevik"],
+  "蓝氢": ["blue hydrogen", "SMR", "ATR", "hydrogen with CCS"],
+  "二氧化碳管网": ["CO2 pipeline", "transport network", "trunkline", "open access"]
+}

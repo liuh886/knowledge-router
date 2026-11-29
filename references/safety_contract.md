@@ -8,6 +8,7 @@ They require backup; indexes/taxonomy/graphs can be rebuilt. State stays outside
 
 - `off`: all runtime Vault mutations refused.
 - `append-create`: exclusive creation and a single checked append preserving the complete old prefix.
+  - **Scoped Forest exception (`type: branch`)**: under `append-create`, `capture_broker.py` also permits Schema 3 `replace_existing` (with full `original_base64` backup, CAS, and Windows `exclusive_readers=True`) ONLY when live `FileLock`-guarded checks confirm the target is a direct regular `.md` file at `200_Area/<Tree>/<Branch>.md` (excluding `Biography/`, `Investment/`, `_`-prefixed files, nested subdirs, and links) whose current disk bytes AND replacement payload both declare YAML frontmatter `type: branch`. All other Vault paths continue to require `reviewed-edit`.
 - `reviewed-edit`: adds a checked full-document edit, with original bytes frozen for recovery.
 
 Generic capture and historical triage default to preview. Explicit append commands or `--commit`

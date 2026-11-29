@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -265,6 +265,38 @@ class VaultConfig:
         )
 
 
+@dataclass(slots=True)
+class ResearchLibraryConfig:
+    id: str
+    name: str
+    mirror_dir: str
+    sources: list[str] = field(default_factory=list)
+    default_backend: str = "auto"
+    collection: str = ""
+    attached_at: str = ""
+    updated_at: str = ""
+
+    @property
+    def mirror_path(self) -> Path:
+        return Path(self.mirror_dir).resolve()
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> ResearchLibraryConfig:
+        return cls(
+            id=str(raw["id"]),
+            name=str(raw["name"]),
+            mirror_dir=str(raw["mirror_dir"]),
+            sources=[str(s) for s in raw.get("sources", [])],
+            default_backend=str(raw.get("default_backend", "auto")),
+            collection=str(raw.get("collection", "")),
+            attached_at=str(raw.get("attached_at", "")),
+            updated_at=str(raw.get("updated_at", "")),
+        )
+
+
 class VaultRegistry:
     """Persist attached Vault identities without writing inside any Vault."""
 
@@ -327,28 +359,40 @@ class VaultRegistry:
         ) as guard:
             yield guard
 
-    def _load_unlocked(self) -> list[VaultConfig]:
+    def _load_raw_unlocked(self) -> dict[str, Any]:
         if not self.registry_path.is_file():
-            return []
+            return {"schema_version": _SCHEMA_VERSION, "vaults": [], "research_libraries": []}
         try:
             raw = json.loads(self.registry_path.read_text(encoding="utf-8"))
             if int(raw.get("schema_version", 0)) != _SCHEMA_VERSION:
                 raise ValueError("unsupported registry schema")
-            return [VaultConfig.from_dict(item) for item in raw.get("vaults", [])]
+            return raw
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
             raise RuntimeError(
                 f"Invalid KnowledgeRouter registry: {self.registry_path}: {exc}"
             ) from exc
 
+    def _load_unlocked(self) -> list[VaultConfig]:
+        raw = self._load_raw_unlocked()
+        return [VaultConfig.from_dict(item) for item in raw.get("vaults", [])]
+
     def _save_unlocked(self, configs: list[VaultConfig]) -> None:
-        atomic_json_write(
-            self.registry_path,
-            {
-                "schema_version": _SCHEMA_VERSION,
-                "updated_at": _utc_now(),
-                "vaults": [item.to_dict() for item in sorted(configs, key=lambda x: x.name)],
-            },
-        )
+        raw = self._load_raw_unlocked()
+        raw["schema_version"] = _SCHEMA_VERSION
+        raw["updated_at"] = _utc_now()
+        raw["vaults"] = [item.to_dict() for item in sorted(configs, key=lambda x: x.name)]
+        atomic_json_write(self.registry_path, raw)
+
+    def _load_research_unlocked(self) -> list[ResearchLibraryConfig]:
+        raw = self._load_raw_unlocked()
+        return [ResearchLibraryConfig.from_dict(item) for item in raw.get("research_libraries", [])]
+
+    def _save_research_unlocked(self, configs: list[ResearchLibraryConfig]) -> None:
+        raw = self._load_raw_unlocked()
+        raw["schema_version"] = _SCHEMA_VERSION
+        raw["updated_at"] = _utc_now()
+        raw["research_libraries"] = [item.to_dict() for item in sorted(configs, key=lambda x: x.name)]
+        atomic_json_write(self.registry_path, raw)
 
     def list(self) -> list[VaultConfig]:
         if not self.state_root.exists():
@@ -518,6 +562,113 @@ class VaultRegistry:
             config.projects_updated_at = _utc_now()
             config.updated_at = config.projects_updated_at
             self._save_unlocked(configs)
+            return config
+
+
+
+    def list_research(self) -> list[ResearchLibraryConfig]:
+        if not self.state_root.exists():
+            return []
+        with FileLock(self.lock_path):
+            return self._load_research_unlocked()
+
+    def resolve_research(self, selector: str | None = None) -> ResearchLibraryConfig:
+        configs = self.list_research()
+        if selector:
+            selector_folded = selector.casefold()
+            selected_mirror = ""
+            candidate = Path(selector).expanduser()
+            if candidate.is_absolute():
+                selected_mirror = os.path.normcase(str(candidate.resolve(strict=False)))
+            matches = [
+                item
+                for item in configs
+                if item.name.casefold() == selector_folded
+                or item.id == selector
+                or (
+                    selected_mirror
+                    and os.path.normcase(str(Path(item.mirror_dir).expanduser().resolve(strict=False)))
+                    == selected_mirror
+                )
+            ]
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                raise KeyError(f"Ambiguous research library selector: {selector}")
+            raise KeyError(f"Unknown research library: {selector}")
+        if len(configs) == 1:
+            return configs[0]
+        if not configs:
+            raise KeyError(
+                "No research library is attached. Specify --mirror-dir or run `kr research attach <mirror-dir>`."
+            )
+        raise KeyError(
+            "Multiple research libraries are attached; specify --library <name> or --mirror-dir <dir>."
+        )
+
+    def attach_research(
+        self,
+        mirror_dir: Path,
+        *,
+        name: str | None = None,
+        sources: list[Path] | None = None,
+        default_backend: str = "auto",
+        collection: str = "",
+    ) -> ResearchLibraryConfig:
+        from research_sources import external_directory, local_path
+
+        resolved_mirror = external_directory(mirror_dir, create=True)
+        resolved_sources = []
+        if sources:
+            for s in sources:
+                resolved_sources.append(str(local_path(s)))
+        if default_backend not in {"auto", "sqlite", "qmd"}:
+            raise ValueError(f"Invalid default backend: {default_backend}")
+
+        lib_id = hashlib.sha256(str(resolved_mirror).encode("utf-8")).hexdigest()[:16]
+        chosen_name = (name or resolved_mirror.name).strip()
+        if not chosen_name:
+            raise ValueError("Research library name cannot be empty")
+
+        now = _utc_now()
+        _ensure_directory_chain(self._trusted_state_base, self.state_root)
+        with FileLock(self.lock_path):
+            configs = self._load_research_unlocked()
+            by_id = next((item for item in configs if item.id == lib_id), None)
+            name_conflict = next(
+                (
+                    item
+                    for item in configs
+                    if item.name.casefold() == chosen_name.casefold() and item.id != lib_id
+                ),
+                None,
+            )
+            if name_conflict:
+                raise ValueError(
+                    f"Research library name {chosen_name!r} is already used by {name_conflict.mirror_dir}"
+                )
+            if by_id:
+                by_id.name = chosen_name
+                by_id.mirror_dir = str(resolved_mirror)
+                if sources is not None:
+                    by_id.sources = resolved_sources
+                by_id.default_backend = default_backend
+                by_id.collection = collection
+                by_id.updated_at = now
+                config = by_id
+            else:
+                config = ResearchLibraryConfig(
+                    id=lib_id,
+                    name=chosen_name,
+                    mirror_dir=str(resolved_mirror),
+                    sources=resolved_sources,
+                    default_backend=default_backend,
+                    collection=collection,
+                    attached_at=now,
+                    updated_at=now,
+                )
+                configs.append(config)
+            self._save_research_unlocked(configs)
             return config
 
 
