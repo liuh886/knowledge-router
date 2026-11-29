@@ -42,10 +42,12 @@ KR 只做体检提示（`kr forest check`），不阻塞写入；Agent 在整理
 1. 用 `kr forest trees` / `kr forest branches` 找到归属的课题树与章节枝干（缺枝干时用 `add-branch` 新建 `type: branch` 章节）。
 2. 将成熟知识点追加到对应枝干；`000_Inbox/idea|memo` 原始流保持原样。
 
-### 流 C：历史存量笔记 → 目录级批量迁入与 `_archived/` 封存待审
+### 流 C：历史存量笔记 → 目录级批量迁入、独立遗漏审查与 `_archived/` 封存
 1. 按目录完成测绘分桶（迁入 `type: branch` / 保留原位 / 直接归档）与全库入链排查，经用户一次确认目录蓝图后批量生成。
 2. 用 `kr forest add-branch <tree> <branch> --body @draft.md --vault <id> --preview` 一次事务创建完整 `type: branch` 章节（内含多级大纲与按 `short`/`medium`/`deep` 分档组织的树叶），避免多次 `add-leaf` 重复全库建索引；**严禁**擅自直接删改未标 `type: branch` 的历史原文件。
-3. 迁移完成的旧笔记先做 Vault 外冷备份，再就近封存进 `200_Area/<Tree>/_archived/`（`_` 前缀天然隔离不参与森林扫描），附带 `_review.md` 审阅清单与入链标注，待用户审阅确认后再统一删除封存旧笔记并更新入链。
+3. **两级书籍总目录维护**：目录落盘后自动新建或刷新 `200_Area/<Tree>/_MOC.md`（按知识分卷组织全部 Branch + 原位伴随笔记 + 跨树链接）及森林总图 `200_Area/_Forest_MOC.md`（`_` 前缀保证在 Obsidian 置顶且不被扫描器误计为枝干/未迁移文件）。
+4. **独立无损审查（Lossless Diff Audit）**：严禁“运动员兼裁判”。迁移完成后必须派出独立只读审查员（未参与起草的新 Subagent）逐篇对照旧文与新 Branch，在 `200_Area/<Tree>/_archived/_review.md` 中明示：A 桶是否完整吸收、**具体遗漏了哪些配图/白板/公式/URL/案例细节**，以及 C 桶弃用文件残留了哪些参考链接或素材。
+5. 迁移完成的旧笔记先做 Vault 外冷备份，再就近封存进 `200_Area/<Tree>/_archived/` 供用户结合 `_review.md` 审阅确认，获准后再统一删除封存旧笔记并更新外部入链。
 
 ### 流 D：知识点检索 → 即时拼装 → 创作实验
 1. 用 `kr forest search "<query>" --vault <id>` 或 `kr query "<query>" --vault <id> --forest` 跨章节检索树叶。

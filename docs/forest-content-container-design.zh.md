@@ -86,7 +86,8 @@ D:\Documents\zhihaol\200_Area\                  <-- 森林（Forest Root）
 - **物理定位**：绑定 `(relative_path, line_start, line_end, leaf_sha256, file_sha256)`，与 `NativeLocator('source_lines', 'source', line_start, line_end)` 完全一致。
 - **口语时长估算**：剥离注释/图片/URL/代码围栏/Markdown 符号（保留链接显示文字与 `[[wikilink|别名]]`），默认按 `cjk=300_cpm`（即 30 秒 ≈ 150 中文字，1 分钟 ≈ 300 中文字）、`en=150_wpm` 含标题折算，结果中显式披露 `speaking_rate_basis`。写作上以直觉和表达完整度为准，推荐单叶自然落在 **120–250 中文字**区间（允许长短错落，不做机械定长）。
 - **诊断码**：`oversized_leaf`（`>300s`，warning）、`deep_heavy_branch`（单枝干 `deep` 占比 >50%，info 反退化提醒）、`empty_leaf`（warning）、`duplicate_heading`（warning）。全部体检绝不阻塞写入。
-- **目录级封存约定**：批量迁移完成的旧笔记经冷备份后移入就近封存目录 `200_Area/<Tree>/_archived/`（`_` 前缀目录自动被扫描器忽略），附 `_review.md` 待用户审阅确认后再执行删除与入链重定向。
+- **目录级封存与独立审查**：批量迁移完成的旧笔记经冷备份后移入就近封存目录 `200_Area/<Tree>/_archived/`（`_` 前缀目录自动被扫描器忽略），由独立只读审查员完成旧文 vs 新 Branch 遗漏比对并写入 `_review.md`，待用户审阅确认后再执行删除与入链重定向。
+- **两级 `_MOC` 书目结构索引**：每棵课题树维护 `200_Area/<Tree>/_MOC.md`（按主题分卷编排 Branch、原位伴随文档与跨树联动），顶层维护 `200_Area/_Forest_MOC.md` 总图；`_` 前缀确保 Obsidian 顶部置顶且对 `kr forest` 零污染。
 
 ---
 
