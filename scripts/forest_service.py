@@ -16,6 +16,7 @@ from forest_parser import (
     DEFAULT_EN_WPM,
     EXCLUDED_TREE_DIRS,
     FOREST_ROOT_DIR,
+    VALID_SIZE_BANDS,
     ParsedBranch,
     ParsedLeaf,
     build_append_leaf,
@@ -179,7 +180,7 @@ def _scan_forest(
 
 
 def _count_bands(leaves: list[ParsedLeaf] | tuple[ParsedLeaf, ...]) -> dict[str, int]:
-    counts = {"optimal": 0, "acceptable": 0, "oversized": 0, "empty": 0}
+    counts = {"short": 0, "medium": 0, "deep": 0, "oversized": 0, "empty": 0}
     for leaf in leaves:
         counts[leaf.size_band] = counts.get(leaf.size_band, 0) + 1
     return counts
@@ -254,7 +255,7 @@ def list_leaves(
 ) -> dict[str, Any]:
     """List leaves filtered by tree, branch, or size_band, with EvidenceEnvelopes."""
     del registry
-    if size_band is not None and size_band not in {"optimal", "acceptable", "oversized", "empty"}:
+    if size_band is not None and size_band not in VALID_SIZE_BANDS:
         raise ValueError(f"Unknown size_band: {size_band!r}")
     branch_filter = validate_branch_name(branch) if branch is not None else None
     scan = _scan_forest(config, tree=tree, cjk_cpm=cjk_cpm, en_wpm=en_wpm)
@@ -318,7 +319,7 @@ def search_leaves(
         raise ValueError("Search query cannot be empty")
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Search limit must be 1..100")
-    if size_band is not None and size_band not in {"optimal", "acceptable", "oversized", "empty"}:
+    if size_band is not None and size_band not in VALID_SIZE_BANDS:
         raise ValueError(f"Unknown size_band: {size_band!r}")
     branch_filter = validate_branch_name(branch) if branch is not None else None
 
@@ -905,10 +906,10 @@ def split_leaf(
 def _srp_hint(size_band: str, duration_sec: float) -> str | None:
     if size_band == "oversized":
         return (
-            f"预计 {duration_sec}s（超过 60s），建议按单一职责原则拆分为多片 30s 内原子知识点。"
+            f"预计 {duration_sec}s（超过 300s 深度上限），建议按单一职责原则拆分为多片独立知识点。"
         )
-    if size_band == "acceptable":
+    if size_band == "deep":
         return (
-            f"预计 {duration_sec}s（30-60s 区间），可检查是否混入多个认知增量并进一步拆小。"
+            f"预计 {duration_sec}s（deep 120-300s 深度档），确认是否适合作为完整专题模块或继续细拆。"
         )
     return None

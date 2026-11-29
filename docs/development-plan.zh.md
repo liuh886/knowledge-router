@@ -17,7 +17,7 @@
 
 ## 2026-11-29 战略与工程收口（0.3.0）：Forest（200_Area Context Engineering）作为第一优先主线
 
-经用户确认，KnowledgeRouter 确立 **`200_Area` 森林体系（Forest / Context Engineering）** 为当前第一优先产品主线：把传统存储型笔记重塑为“树（课题/领域 Wiki）→ 枝干（`type: branch` 章节，支持 `##`–`######` 自然大纲层次）→ 树叶（末端小节，120–250 中文字 / 30 秒甜点，≤ 1 分钟）”的高信噪比表达与输出上下文系统。
+经用户确认，KnowledgeRouter 确立 **`200_Area` 森林体系（Forest / Context Engineering）** 为当前第一优先产品主线：把传统存储型笔记重塑为“树（课题/领域 Wiki）→ 枝干（`type: branch` 章节，支持 `##`–`######` 自然大纲层次）→ 树叶（末端小节，支持 `short` ≤60s / `medium` 60–120s / `deep` 120–300s 三档粒度）”的高信噪比表达与输出上下文系统。
 
 1. **0.3.0 已交付收敛能力**：
    - `scripts/forest_parser.py` / `forest_service.py` / `forest_commands.py`：`type: branch` 单篇渐进纳入、`##`–`######` 层次解析与 `section_path`、`cjk=300_cpm` 口语时长体检（纯提示不拦截）、`forest assemble` 无状态 stdout 即时拼装、`add-branch --body` 单事务整章批量写入（消除逐叶全库索引刷新瓶颈）。

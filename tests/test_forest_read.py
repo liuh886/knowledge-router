@@ -14,7 +14,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from evidence_expand import expand_record  # noqa: E402
-from forest_parser import estimate_spoken_duration, parse_branch, strip_markdown_for_speech  # noqa: E402
+from forest_parser import estimate_spoken_duration, lint_branch, parse_branch, strip_markdown_for_speech  # noqa: E402
 from forest_service import (  # noqa: E402
     assemble_leaves,
     check_forest,
@@ -67,10 +67,16 @@ def forest_vault(tmp_path, monkeypatch):
     (lifebook / "sub_folder" / "deep.md").write_text(
         "---\ntype: branch\n---\n\n## Deep\n\nIgnored nested note.\n", encoding="utf-8"
     )
+    (lifebook / "_archived").mkdir()
+    (lifebook / "_archived" / "old_archived.md").write_text(
+        "---\ntitle: \"Archived\"\n---\n\n## Archived\n\nIgnored staged note.\n",
+        encoding="utf-8",
+    )
 
     cjk_short = "每次传播只传递一个认知增量，让听众在三十秒内记住核心观点。"
-    cjk_medium = "当我们做表达训练时，" + ("把核心观点拆小并讲透一个具体例子。" * 10)
-    cjk_long = "长篇大论的问题在于信息过载，" + ("如果一句话里混杂了三个概念就会让人记不住。" * 18)
+    cjk_medium = "当我们做表达训练时，" + ("把核心观点拆小并讲透一个具体例子。" * 24)
+    cjk_deep = "深入推导一个复杂机制时，" + ("先给出物理模型约束，再展开完整反例比较。" * 42)
+    cjk_oversized = "长篇大论的问题在于信息过载，" + ("如果一句话里混杂了三个概念就会让人记不住。" * 80)
 
     (lifebook / "人际沟通与不确定性.md").write_text(
         "---\ntype: branch\ntitle: \"人际沟通与不确定性\"\n---\n\n"
@@ -85,7 +91,10 @@ def forest_vault(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     (lifebook / "心智模型隐喻.md").write_text(
-        f"---\ntype: branch\n---\n\n# 心智模型隐喻\n\n## 森林与树叶隐喻\n\n{cjk_long}\n\n## 空壳树叶\n\n",
+        "---\ntype: branch\n---\n\n# 心智模型隐喻\n\n"
+        f"## 深度专题推演\n\n{cjk_deep}\n\n"
+        f"## 森林与树叶隐喻\n\n{cjk_oversized}\n\n"
+        "## 空壳树叶\n\n",
         encoding="utf-8",
     )
 
@@ -120,14 +129,22 @@ def test_speaking_duration_and_markdown_stripping():
     assert "the core model" in stripped
     assert "benchmark" in stripped
 
-    opt = estimate_spoken_duration("短标题", "这是一句二十来字的清晰观点。" * 2)
-    assert opt["size_band"] == "optimal"
-    assert opt["duration_sec"] <= 30.0
-    assert "cjk=300_cpm" in opt["speaking_rate_basis"]
+    short = estimate_spoken_duration("短标题", "这是一句二十来字的清晰观点。" * 2)
+    assert short["size_band"] == "short"
+    assert short["duration_sec"] <= 60.0
+    assert "cjk=300_cpm" in short["speaking_rate_basis"]
 
-    over = estimate_spoken_duration("长标题", "这是一句需要拆分的观点。" * 30)
+    medium = estimate_spoken_duration("中标题", "这是一句二十来字的清晰观点。" * 25)
+    assert medium["size_band"] == "medium"
+    assert 60.0 < medium["duration_sec"] <= 120.0
+
+    deep = estimate_spoken_duration("深标题", "这是一句需要深入推导的观点。" * 55)
+    assert deep["size_band"] == "deep"
+    assert 120.0 < deep["duration_sec"] <= 300.0
+
+    over = estimate_spoken_duration("长标题", "这是一句需要拆分的观点。" * 150)
     assert over["size_band"] == "oversized"
-    assert over["duration_sec"] > 60.0
+    assert over["duration_sec"] > 300.0
 
     empty = estimate_spoken_duration("只有标题", "")
     assert empty["size_band"] == "empty"
@@ -152,12 +169,16 @@ def test_forest_isolation_and_gradual_migration_lint(forest_vault):
     report = check_forest(registry, config)
     codes = {item["code"] for item in report["findings"]}
     assert {
-        "acceptable_leaf",
         "oversized_leaf",
         "empty_leaf",
         "duplicate_heading",
     }.issubset(codes)
+    assert "acceptable_leaf" not in codes
     assert "nested_heading" not in codes
+    assert "deep_heavy_branch" not in codes
+
+    assert list_leaves(registry, config, tree="224_Lifebook", size_band="medium")["leaf_count"] == 1
+    assert list_leaves(registry, config, tree="224_Lifebook", size_band="deep")["leaf_count"] == 1
 
     comm_leaves = list_leaves(registry, config, tree="224_Lifebook")
     by_id = {leaf["leaf_id"]: leaf for leaf in comm_leaves["leaves"]}
@@ -282,3 +303,22 @@ def test_cli_forest_read_and_assemble_smoke(forest_vault):
     parsed = parse_branch("T", "B", "200_Area/T/B.md", raw_crlf)
     assert parsed.newline == "\r\n"
     assert parsed.leaves[0].body == "内容。"
+
+
+def test_deep_heavy_branch_guardrail():
+    deep_body = "完整展开一个数学或系统推演模块。" * 50
+    short_body = "一句紧凑清晰的原子结论，三十秒内直接讲清楚。"
+
+    deep_heavy_raw = (
+        f"---\ntype: branch\n---\n\n## 深度一\n\n{deep_body}\n\n## 深度二\n\n{deep_body}\n\n## 短叶\n\n{short_body}\n"
+    ).encode("utf-8")
+    findings = lint_branch(parse_branch("T", "Heavy", "200_Area/T/Heavy.md", deep_heavy_raw))
+    codes = [f["code"] for f in findings]
+    assert "deep_heavy_branch" in codes
+    assert next(f for f in findings if f["code"] == "deep_heavy_branch")["severity"] == "info"
+
+    balanced_raw = (
+        f"---\ntype: branch\n---\n\n## 深度一\n\n{deep_body}\n\n## 短叶\n\n{short_body}\n"
+    ).encode("utf-8")
+    balanced_findings = lint_branch(parse_branch("T", "Balanced", "200_Area/T/Balanced.md", balanced_raw))
+    assert "deep_heavy_branch" not in [f["code"] for f in balanced_findings]

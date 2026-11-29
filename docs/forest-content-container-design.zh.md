@@ -21,18 +21,20 @@
 
 1. **课题驱动**：不追求孤立的爆款，而是持续建设课题。
 2. **体系化研究**：每一个思想都有自己的知识坐标（森林 → 树 → 枝干 → 树叶）。
-3. **原子化传播**：每次只表达一个念头，优先严格控制在 30 秒以内（最长不超过 1 分钟上限）。
+3. **原子化传播**：按表达载体选用三档树叶粒度——`short`（≤60s，120–250 字为主）、`medium`（60–120s）、`deep`（120–300s），超过 300s 触发 `oversized` 告警。
 4. **实操驱动迭代**：不闭门设计，依靠真实创作与传播反馈改进。
 5. **思想资产复利**：所有创作都能沉淀、关联、重组和再利用。
 
-### 1.3 树叶的单一职责原则（Single Responsibility Principle, SRP）
+### 1.3 树叶的单一职责原则（Single Responsibility Principle, SRP）与三档尺寸模型
 
-- **定义**：**一片树叶 = 一个独立的认知增量（Single Cognitive Increment）**。
-- **核心启发式**：**如果一个观点无法在 30 秒内表达清楚，优先怀疑“这个观点还没有被拆解到足够小的粒度”，而不是强行删字压缩或硬塞进 1 分钟里。**
-- **尺寸分级**：
-  - `<= 30s`（`optimal`）：理想原子态，符合单一职责；
-  - `30s < t <= 60s`（`acceptable`）：可用但触发提示——检查是否混入多个认知增量、可否拆为两片 30s 知识点；
-  - `> 60s`（`oversized`）：超长告警，作为优先按单一职责拆叶的候选。
+- **定义**：**一片树叶 = 一个独立的认知增量（Single Cognitive Increment）或一个完整专题模块**。
+- **核心启发式**：**日常观点切片无法讲清楚时，优先怀疑还没有被拆解到足够小的粒度；遇到数学推导、工程实战或长讲段落等高内聚内容，可自然选用 `medium` 或 `deep` 档承接，不必削足适履。**
+- **三档尺寸分级（`cjk=300_cpm, en=150_wpm`）**：
+  - `<= 60s`（`short`，≤300 字，推荐 120–250 字）：默认原子表达主干，适合口播、短视频、社交媒体单帖；
+  - `60s < t <= 120s`（`medium`，300–600 字）：微模块，适合观点 + 完整案例、对比论证或实操阶段打法；
+  - `120s < t <= 300s`（`deep`，600–1500 字）：深度专题模块，适合算法直觉推导、系统架构拆解与深讲段落；
+  - `> 300s`（`oversized`，>1500 字）：超长告警（`warning`），建议拆分为多片独立知识点；
+  - **反退化护栏**：单枝干内（>=2 叶）`deep` 占比 >50% 时发出非阻塞 `deep_heavy_branch`（`info`）提醒确认并非偷懒未切片。
 
 ---
 
@@ -83,7 +85,8 @@ D:\Documents\zhihaol\200_Area\                  <-- 森林（Forest Root）
 - **逻辑地址**：`<TreeName>/<BranchStem>#<LeafHeading>`（同枝干重名标题自动用 `~2`、`~3` 消歧并报 `duplicate_heading`）。
 - **物理定位**：绑定 `(relative_path, line_start, line_end, leaf_sha256, file_sha256)`，与 `NativeLocator('source_lines', 'source', line_start, line_end)` 完全一致。
 - **口语时长估算**：剥离注释/图片/URL/代码围栏/Markdown 符号（保留链接显示文字与 `[[wikilink|别名]]`），默认按 `cjk=300_cpm`（即 30 秒 ≈ 150 中文字，1 分钟 ≈ 300 中文字）、`en=150_wpm` 含标题折算，结果中显式披露 `speaking_rate_basis`。写作上以直觉和表达完整度为准，推荐单叶自然落在 **120–250 中文字**区间（允许长短错落，不做机械定长）。
-- **诊断码**：`oversized_leaf`（`>60s`，warning）、`acceptable_leaf`（`30–60s`，info + SRP 拆解提示）、`empty_leaf`（warning）、`duplicate_heading`（warning）。全部体检绝不阻塞写入。
+- **诊断码**：`oversized_leaf`（`>300s`，warning）、`deep_heavy_branch`（单枝干 `deep` 占比 >50%，info 反退化提醒）、`empty_leaf`（warning）、`duplicate_heading`（warning）。全部体检绝不阻塞写入。
+- **目录级封存约定**：批量迁移完成的旧笔记经冷备份后移入就近封存目录 `200_Area/<Tree>/_archived/`（`_` 前缀目录自动被扫描器忽略），附 `_review.md` 待用户审阅确认后再执行删除与入链重定向。
 
 ---
 

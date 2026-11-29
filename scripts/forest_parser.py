@@ -15,8 +15,11 @@ BRANCH_MARKER_TYPE = "branch"
 EXCLUDED_TREE_DIRS = frozenset({"Biography", "Investment"})
 DEFAULT_CJK_CPM = 300
 DEFAULT_EN_WPM = 150
-OPTIMAL_MAX_SECONDS = 30.0
-ACCEPTABLE_MAX_SECONDS = 60.0
+SHORT_MAX_SECONDS = 60.0
+MEDIUM_MAX_SECONDS = 120.0
+DEEP_MAX_SECONDS = 300.0
+VALID_SIZE_BANDS = frozenset({"short", "medium", "deep", "oversized", "empty"})
+DEEP_SHARE_INFO_THRESHOLD = 0.5
 
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^(#{2,6})[ \t]+(.+?)\s*$")
@@ -157,10 +160,12 @@ def estimate_spoken_duration(
     duration = round(60.0 * (total_cjk / cjk_cpm + total_en / en_wpm), 1)
     if body_cjk + body_en == 0:
         band = "empty"
-    elif duration <= OPTIMAL_MAX_SECONDS:
-        band = "optimal"
-    elif duration <= ACCEPTABLE_MAX_SECONDS:
-        band = "acceptable"
+    elif duration <= SHORT_MAX_SECONDS:
+        band = "short"
+    elif duration <= MEDIUM_MAX_SECONDS:
+        band = "medium"
+    elif duration <= DEEP_MAX_SECONDS:
+        band = "deep"
     else:
         band = "oversized"
 
@@ -377,20 +382,8 @@ def lint_branch(parsed: ParsedBranch) -> list[dict[str, Any]]:
                     "code": "oversized_leaf",
                     "severity": "warning",
                     "message": (
-                        f"树叶口语预计 {leaf.duration_sec}s（超过 60s 上限），"
-                        "建议按单一职责原则拆分为多个 30s 内原子知识点。"
-                    ),
-                }
-            )
-        elif leaf.size_band == "acceptable":
-            findings.append(
-                {
-                    **base,
-                    "code": "acceptable_leaf",
-                    "severity": "info",
-                    "message": (
-                        f"树叶口语预计 {leaf.duration_sec}s（位于 30-60s 区间），"
-                        "请检查是否混入多个认知增量，优先考虑拆为更细粒度的 30s 知识点。"
+                        f"树叶口语预计 {leaf.duration_sec}s（超过 300s 深度上限），"
+                        "建议按单一职责原则拆分为多片独立知识点。"
                     ),
                 }
             )
@@ -412,6 +405,29 @@ def lint_branch(parsed: ParsedBranch) -> list[dict[str, Any]]:
                     "severity": "warning",
                     "occurrence": leaf.occurrence,
                     "message": f"同一枝干内存在重复树叶标题 '{leaf.heading}'（第 {leaf.occurrence} 次出现）。",
+                }
+            )
+    if len(parsed.leaves) >= 2:
+        deep_count = sum(1 for leaf in parsed.leaves if leaf.size_band == "deep")
+        if deep_count / len(parsed.leaves) > DEEP_SHARE_INFO_THRESHOLD:
+            findings.append(
+                {
+                    "tree": parsed.tree,
+                    "branch": parsed.branch,
+                    "relative_path": parsed.relative_path,
+                    "leaf_id": None,
+                    "heading": None,
+                    "line_start": 1,
+                    "line_end": 1,
+                    "duration_sec": round(sum(leaf.duration_sec for leaf in parsed.leaves), 1),
+                    "size_band": "deep",
+                    "deep_ratio": round(deep_count / len(parsed.leaves), 2),
+                    "code": "deep_heavy_branch",
+                    "severity": "info",
+                    "message": (
+                        f"枝干中 deep（120-300s）树叶占比 {deep_count}/{len(parsed.leaves)}"
+                        "（超过 50%），请确认确实为深度推演模块而非未充分切片。"
+                    ),
                 }
             )
     return findings

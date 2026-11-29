@@ -84,7 +84,7 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     p_leaves.add_argument("--vault")
     p_leaves.add_argument("--tree")
     p_leaves.add_argument("--branch")
-    p_leaves.add_argument("--band", choices=("optimal", "acceptable", "oversized", "empty"))
+    p_leaves.add_argument("--band", choices=("short", "medium", "deep", "oversized", "empty"))
     _add_rate_args(p_leaves)
     p_leaves.add_argument("--json", action="store_true")
 
@@ -93,7 +93,7 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     p_search.add_argument("--vault")
     p_search.add_argument("--tree")
     p_search.add_argument("--branch")
-    p_search.add_argument("--band", choices=("optimal", "acceptable", "oversized", "empty"))
+    p_search.add_argument("--band", choices=("short", "medium", "deep", "oversized", "empty"))
     p_search.add_argument("--limit", type=int, default=20)
     _add_rate_args(p_search)
     p_search.add_argument("--json", action="store_true")
@@ -243,9 +243,13 @@ def run_forest_command(
         res = check_forest(
             registry, config, tree=args.tree, cjk_cpm=args.cjk_cpm, en_wpm=args.en_wpm
         )
+        bands = res["band_counts"]
         lines = [
             f"Forest check: {res['tree_count']} trees, {res['branch_count']} branches, "
-            f"{res['leaf_count']} leaves | warnings={res['warning_count']}, info={res['info_count']}"
+            f"{res['leaf_count']} leaves "
+            f"(short={bands['short']}, medium={bands['medium']}, deep={bands['deep']}, "
+            f"oversized={bands['oversized']}, empty={bands['empty']}) | "
+            f"warnings={res['warning_count']}, info={res['info_count']}"
         ]
         for finding in res["findings"]:
             target = finding.get("leaf_id") or finding.get("relative_path")

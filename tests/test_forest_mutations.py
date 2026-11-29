@@ -120,7 +120,7 @@ def test_init_tree_branch_and_leaf_lifecycle(tmp_path, monkeypatch):
         body="前五秒先抛出反常识冲突，让听众立刻建立注意力缺口。",
         idempotency_key="leaf-1",
     )
-    assert leaf1["size_band"] == "optimal"
+    assert leaf1["size_band"] == "short"
     assert leaf1["srp_hint"] is None
 
     # Idempotent replay does not duplicate
@@ -135,19 +135,32 @@ def test_init_tree_branch_and_leaf_lifecycle(tmp_path, monkeypatch):
     )
     assert replay["mutation"]["status"] == "idempotent_replay"
 
-    # Oversized leaf is allowed (non-blocking) and surfaces srp_hint
+    # Deep leaf is allowed (non-blocking) and surfaces srp_hint
+    deep = add_leaf(
+        registry,
+        config,
+        "224_Lifebook",
+        "人际沟通章节",
+        heading="深度机制推导",
+        body="完整展开一个数学或系统推演模块。" * 50,
+        idempotency_key="leaf-deep",
+    )
+    assert deep["size_band"] == "deep"
+    assert deep["srp_hint"] is not None
+
+    # Oversized leaf (>300s) is allowed (non-blocking) and surfaces srp_hint
     oversized = add_leaf(
         registry,
         config,
         "224_Lifebook",
         "人际沟通章节",
         heading="待拆解长知识点",
-        body="这是一个混杂了两个观点的较长段落。" * 25,
+        body="这是一个混杂了多个观点的超长段落。" * 95,
         idempotency_key="leaf-2",
     )
     assert oversized["size_band"] == "oversized"
     assert oversized["srp_hint"] is not None
-    assert len(list_leaves(registry, config, tree="224_Lifebook")["leaves"]) == 2
+    assert len(list_leaves(registry, config, tree="224_Lifebook")["leaves"]) == 3
 
 
 def test_replace_and_split_leaf_under_append_create(tmp_path, monkeypatch):
