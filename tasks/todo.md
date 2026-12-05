@@ -3,6 +3,20 @@
 > 设计契约：[`docs/forest-content-container-design.zh.md`](file:///D:/Documents/GitHub/knowledge-router/docs/forest-content-container-design.zh.md)  
 > 经验规则：[`tasks/lessons.md`](file:///D:/Documents/GitHub/knowledge-router/tasks/lessons.md)
 
+## 0.4.0 多源收口与分诊层升级（2026-12-05：Phase D — `kr forest scan` + Dropzone SOP + `02_RESEARCH` 首发扫描）
+
+- [x] D-W1-A（扫描分诊引擎）：新建 `scripts/forest_scan.py` 与 `tests/test_forest_scan.py`（纯元数据零下载扫描、四桶分诊、Windows 云占位/符号链接防护、外置 `ledger` 对账与可选 `--hash-local`、同尺寸副本检测、按目录战役汇总）
+- [x] D-W1-B（Dropzone SOP 与协议层）：新建 `assets/forest/dropzone_scan_sop.md`（100% 通用去私有化）；更新 `references/forest_protocol.md` 与 `SKILL.md` 将 `kr forest scan` 升为多源前置分诊入口
+- [x] D-W2（服务、CLI 接线与 0.4.0 收口）：集成至 `scripts/forest_service.py` 与 `scripts/forest_commands.py`；补齐端到端 CLI 测试；升级版本号至 `0.4.0`
+- [x] D-W3（独立 QA + 全量回归 + 冻结运行版激活）：独立只读 QA 审查全量 Diff（首轮拦下 Windows Cloud Files 重解析点与 SOP 状态名 2 项阻断 → 修复并补 7 项回归测试 → 复审签发 `APPROVED`）；全仓回归 **677 passed / 0 failed**；构建/校验/激活 `0.4.0` 冻结运行版（`0.4.0-923081b8fb210579b6c8`）并提交 Git 基线
+- [x] D-W4（实盘首扫与蓝图）：使用 `0.4.0` 实测零下载扫描外部研究目录与 Dropzone 收件箱，验证四桶分诊、同尺寸副本识别与多根聚合，产出首批外部资料一屏入林蓝图待用户拍板
+
+#### Review（0.4.0 Phase D 验收总结 · 2026-12-05）
+- **新增能力**：落地 `kr forest scan`（[`scripts/forest_scan.py`](file:///D:/Documents/GitHub/knowledge-router/scripts/forest_scan.py)、`scripts/forest_service.py`、`scripts/forest_commands.py`）与去私有化 [`assets/forest/dropzone_scan_sop.md`](file:///D:/Documents/GitHub/knowledge-router/assets/forest/dropzone_scan_sop.md)，实现零下载元数据四桶分诊（`forest_ready` / `research_candidate` / `needs_export` / `skip_non_knowledge`）、Windows Cloud Files (`IO_REPARSE_TAG_CLOUD*`) 与占位文件安全防护、只读 SQLite `ledger` 对账与可选 `--hash-local`、同尺寸副本提示及按目录战役聚合。
+- **质量与发布**：新增 52 项引擎与 E2E CLI 测试（全仓 **677 passed**，较 0.3.1 净增 52 项，`ruff` + `compileall` 零问题）；独立 Staff QA 复审签发 `APPROVED`；冻结运行版 `0.4.0-923081b8fb210579b6c8` 已校验激活并经真实多源云盘 + Dropzone 实测通过。
+
+---
+
 ## 2026-12-05 Forest 收口战役（Phase A–C：基线收口 + `210_Academic` 迁入 + 4 根 D/C 枝干翻新）
 
 > 范围边界：严格排除工作与项目目录（`230_Market`、`232_new_business`、`234_Qatar`）及健康/游记运营区（`221_Sound_Body`），均原位不动。

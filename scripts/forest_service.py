@@ -57,6 +57,11 @@ from forest_parser import (
     validate_branch_name,
     validate_tree_name,
 )
+from forest_scan import (
+    DEFAULT_RESEARCH_OFFICE_MIN_BYTES,
+    DEFAULT_SCAN_MAX_FILES,
+    scan_sources,
+)
 from memory_service import DocumentProposal, _execute, plan_summary
 from registry import VaultConfig, VaultRegistry
 from secure_io import (
@@ -1672,6 +1677,37 @@ def ingest_materials_for_vault(
         "vault": config.id if config is not None else None,
         "sources": enriched_sources,
     }
+
+
+def scan_sources_for_vault(
+    registry: VaultRegistry | None,
+    paths: Sequence[str | Path],
+    *,
+    vault_ref: VaultConfig | str | None = None,
+    exclude_dirs: Sequence[str] = (),
+    max_files: int = DEFAULT_SCAN_MAX_FILES,
+    max_depth: int | None = None,
+    hash_local: bool = False,
+    include_skipped: bool = False,
+    research_office_min_bytes: int = DEFAULT_RESEARCH_OFFICE_MIN_BYTES,
+) -> dict[str, Any]:
+    """Zero-read local source scanner with optional vault ledger cross-referencing."""
+    config = _resolve_optional_config(registry, vault_ref)
+    state_root = registry.state_root if registry is not None else None
+    result = scan_sources(
+        paths,
+        vault_id=config.id if config is not None else None,
+        exclude_dirs=exclude_dirs,
+        max_files=max_files,
+        max_depth=max_depth,
+        hash_local=hash_local,
+        include_skipped=include_skipped,
+        research_office_min_bytes=research_office_min_bytes,
+        state_root=state_root,
+        vault_root=config.root_path if config is not None else None,
+    )
+    result["vault"] = config.id if config is not None else None
+    return result
 
 
 def suggest_placement(

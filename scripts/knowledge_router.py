@@ -10,6 +10,7 @@ import os
 import sys
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -119,7 +120,7 @@ from vault_service import (
 )
 
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 
 def _emit(value: object, *, json_output: bool, message: str | None = None) -> None:
@@ -608,8 +609,8 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    args = _parser().parse_args()
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
     try:
         if args.command == 'runtime':
             return run_runtime_command(args)
@@ -690,6 +691,8 @@ def main() -> int:
                 message=f"Restored {result['entry_count']} entries to {result['target']}",
             )
             return 0
+        if args.command == "forest" and getattr(args, "forest_command", None) == "scan":
+            return run_forest_command(args, registry, None, _emit)
         if args.command in {"search", "maintain"} and args.all:
             configs = registry.list()
             if not configs:

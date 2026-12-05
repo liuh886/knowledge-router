@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "knowledge-router"
-version = "0.3.0"
+version = "0.4.0"
 description = "Turn an existing Obsidian vault into an agent-ready knowledge base without moving a note."
 readme = "README.md"
 requires-python = ">=3.11"

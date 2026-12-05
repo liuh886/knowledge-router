@@ -6,6 +6,7 @@
 > - 一屏入林蓝图：[assets/forest/intake_blueprint_template.md](../assets/forest/intake_blueprint_template.md)
 > - 六项质检清单：[assets/forest/style_qa_checklist.md](../assets/forest/style_qa_checklist.md)
 > - 多源综合与主题聚类 SOP：[assets/forest/multi_source_synthesis_sop.md](../assets/forest/multi_source_synthesis_sop.md)
+> - 多源测绘与投递口 SOP：[assets/forest/dropzone_scan_sop.md](../assets/forest/dropzone_scan_sop.md)
 > - 无损审查与翻新评分细则：[assets/forest/lossless_audit_rubric.md](../assets/forest/lossless_audit_rubric.md)
 
 ---
@@ -28,10 +29,13 @@
 
 ---
 
-## 2. 任意资料入林流水线（收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环）
+## 2. 任意资料入林流水线（扫 → 收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环）
 
-当用户丢入外部 PDF、TXT、Markdown、Office 文档、网页文章或长对话要求“吸收/内化进知识库”时，按五步执行：
+当用户丢入外部 PDF、TXT、Markdown、Office 文档、网页文章、长对话，或面对多目录/网盘/零散 PC 资料库要求“吸收/内化进知识库”时，按以下流水线执行：
 
+0. **零、扫（Pre-Intake Scan & Triage，面对多目录/网盘/零散 PC 资料时先执行）**
+   - 运行 `kr forest scan <path...> --vault <name>` 做**只读元数据测绘**（只读目录项、`stat` 与扩展名，**绝不触发云盘占位文件下载**），将全部候选文件自动归入四桶（`forest_ready` / `research_candidate` / `needs_export` / `skip_non_knowledge`），叠加外部 `ledger` 去重状态并生成按子目录汇总的战役清单（含 `new_actionable_count`）。
+   - 严禁把整个网盘或混杂目录直接灌进 Forest：重型 PDF 与大部头报告优先 `kr research attach` 原位建索引，仅挑出主题集中的 `forest_ready` 子目录或 Dropzone 批次进入下一步 `ingest`（完整战役制与投递口飞轮见 [assets/forest/dropzone_scan_sop.md](../assets/forest/dropzone_scan_sop.md)）。
 1. **一、收（Ingest & Dedup）**
    - 运行 `kr forest ingest <path>` 解析单份外部资料，或直接传入多个文件/目录 `kr forest ingest <path1> <path2|dir>` 进行批量预处理与主题聚类：自动处理 UTF-8/GB18030 `.md/.txt`、`.pdf`、Office、HTML 及长文档分块，并输出跨文件共享词与主题簇；若检测到扫描版、复杂双栏或公式密集 PDF，会显式给出 **`MinerU` 转交提示**（建议先转高质量 Markdown 再入林，不硬吃乱码）。
    - 核对外部 `kr forest ledger` 去重状态（`New` / `Duplicate` / `v2 Update`），避免重复吸收同一份文档。
@@ -102,7 +106,7 @@
 
 ## 5. 五条高频工作流速查
 
-- **流 A（外部任意资料 / 多文件目录 → 树叶）**：`kr forest ingest <path1> [path2|dir]` → `kr forest suggest` → 一屏蓝图确认 → `kr forest attach`（如有重附件）→ `kr forest add-branch` / `add-leaf --under` / `add-leaves` → `kr forest check` → `kr forest moc sync` → `kr forest ledger`。
+- **流 A（外部任意资料 / 多文件目录 → 树叶）**：（面对大型/混杂外部目录或 Dropzone 清理时，先 `kr forest scan <dir> --vault <name>` 只读分诊选战役）→ `kr forest ingest <path1> [path2|dir]` → `kr forest suggest` → 一屏蓝图确认 → `kr forest attach`（如有重附件）→ `kr forest add-branch` / `add-leaf --under` / `add-leaves` → `kr forest check` → `kr forest moc sync` → `kr forest ledger`。
 - **流 B（外部研究库 / 对话 / Inbox → 树叶）**：`kr research search/extract/synthesize` 或对话洞察按“寻树 → 寻枝 → 落叶”追加进成熟枝干；`000_Inbox/{idea,memo}` 与外部研究镜像保持只读原样。
 - **流 C（传统笔记 / 历史目录 → 森林）**：按“判 → 拆 → 炼 → 验”四步 SOP 转化，独立 Diff 审查与冷备完成后清退旧稿、同步 `_MOC.md` 并更新 Context scope。
 - **流 D（检索 → 临时拼装表达）**：`kr forest search` / `kr query --forest` / `--band short|medium|deep` 跨章选叶 → `kr forest assemble --vault <name> --leaf ...` 输出有序骨架与总时长（**仅输出至 stdout，绝不落盘**）。

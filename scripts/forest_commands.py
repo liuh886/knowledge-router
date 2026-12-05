@@ -11,6 +11,7 @@ from typing import Any, Callable
 from forest_audit import DEFAULT_MIN_SIMILARITY, DEFAULT_TOP_REFURBISH
 from forest_intake import DEFAULT_MAX_BATCH_FILES, DEFAULT_MAX_CHUNK_CHARS
 from forest_parser import DEFAULT_CJK_CPM, DEFAULT_EN_WPM
+from forest_scan import DEFAULT_SCAN_MAX_FILES, format_scan_report
 from forest_service import (
     add_branch,
     add_leaf,
@@ -28,6 +29,7 @@ from forest_service import (
     list_leaves,
     list_trees,
     replace_leaf,
+    scan_sources_for_vault,
     search_leaves,
     split_leaf,
     suggest_placement,
@@ -251,6 +253,37 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     p_split.add_argument("--idempotency-key")
     p_split.add_argument("--json", action="store_true")
 
+    p_scan = fsub.add_parser(
+        "scan",
+        help="Zero-read local source scanner and 4-bucket Forest/Research triage report",
+    )
+    p_scan.add_argument(
+        "paths",
+        nargs="+",
+        help="One or more local files or directories to scan (metadata-only, zero-download)",
+    )
+    p_scan.add_argument("--vault")
+    p_scan.add_argument(
+        "--exclude-dir",
+        action="append",
+        default=[],
+        dest="exclude_dirs",
+        help="Directory name to exclude (case-insensitive, repeatable)",
+    )
+    p_scan.add_argument("--max-files", type=int, default=DEFAULT_SCAN_MAX_FILES)
+    p_scan.add_argument("--max-depth", type=int, default=None)
+    p_scan.add_argument(
+        "--hash-local",
+        action="store_true",
+        help="Compute SHA-256 for local non-cloud forest_ready files to detect content duplicates/changes",
+    )
+    p_scan.add_argument(
+        "--include-skipped",
+        action="store_true",
+        help="Include skip_non_knowledge items in output",
+    )
+    p_scan.add_argument("--json", action="store_true")
+
     p_ingest = fsub.add_parser(
         "ingest",
         help="Read-only preprocess of one or more local files or directories into a Forest intake bundle",
@@ -342,10 +375,27 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
 def run_forest_command(
     args: argparse.Namespace,
     registry: VaultRegistry,
-    config: VaultConfig,
+    config: VaultConfig | None,
     emit: Callable[..., Any],
 ) -> int:
     cmd = args.forest_command
+    if cmd == "scan":
+        vault_ref = config if config is not None else getattr(args, "vault", None)
+        res = scan_sources_for_vault(
+            registry,
+            args.paths,
+            vault_ref=vault_ref,
+            exclude_dirs=args.exclude_dirs,
+            max_files=args.max_files,
+            max_depth=args.max_depth,
+            hash_local=args.hash_local,
+            include_skipped=args.include_skipped,
+        )
+        emit(res, json_output=args.json, message=format_scan_report(res))
+        return 0
+
+    if config is None:
+        config = registry.resolve(getattr(args, "vault", None))
     if cmd == "trees":
         res = list_trees(registry, config, cjk_cpm=args.cjk_cpm, en_wpm=args.en_wpm)
         lines = [

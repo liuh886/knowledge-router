@@ -11,7 +11,7 @@ def test_package_import_and_metadata():
     import knowledge_router
 
     assert hasattr(knowledge_router, "__version__")
-    assert knowledge_router.__version__ == "0.3.0"
+    assert knowledge_router.__version__ == "0.4.0"
     assert callable(knowledge_router.main)
 
 
@@ -20,7 +20,7 @@ def test_isolated_package_import():
         sys.executable,
         "-c",
         "import sys; before = list(sys.path); import knowledge_router; "
-        "assert knowledge_router.__version__ == '0.3.0'; assert callable(knowledge_router.main); "
+        "assert knowledge_router.__version__ == '0.4.0'; assert callable(knowledge_router.main); "
         "assert sys.path == before",
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)

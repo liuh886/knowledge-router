@@ -24,11 +24,16 @@ When the user drops external files (`.pdf`, `.txt`, `.md`, Office docs, HTML, we
 - Mandatory 1-screen pre-write blueprint: [assets/forest/intake_blueprint_template.md](assets/forest/intake_blueprint_template.md)
 - 6-point pre/post-commit QA rubric: [assets/forest/style_qa_checklist.md](assets/forest/style_qa_checklist.md)
 - Multi-source topic clustering & synthesis SOP: [assets/forest/multi_source_synthesis_sop.md](assets/forest/multi_source_synthesis_sop.md)
+- Multi-source zero-download scan & dropzone SOP: [assets/forest/dropzone_scan_sop.md](assets/forest/dropzone_scan_sop.md)
 - Lossless migration & refurbishment audit rubric: [assets/forest/lossless_audit_rubric.md](assets/forest/lossless_audit_rubric.md)
 
-End-to-end intake & refurbishment cheatsheet (`收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环`):
+When facing large/mixed external folders, cloud drives, or dropzones, run `kr forest scan <paths...> --vault <name> [--exclude-dir ...] [--hash-local] [--json]` first for zero-download metadata triage (4 buckets + `ledger` status + folder campaign summary) before running `ingest`.
+
+End-to-end intake & refurbishment cheatsheet (`扫 → 收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环`):
 
 ```bash
+# 0. Pre-intake read-only scan & 4-bucket triage for mixed folders / cloud drives / dropzones (zero cloud download)
+python scripts/knowledge_router.py forest scan "<source-dir>" ["<dropzone-dir>"] --vault <name> [--exclude-dir <dir>] [--max-depth <N>] [--hash-local] [--include-skipped] --json
 # 1. Ingest & parse single file or multi-source batch/directory (UTF-8/GB18030, PDF, Office, HTML, clustering + MinerU hint)
 python scripts/knowledge_router.py forest ingest "<external-path>" --vault <name> --json
 python scripts/knowledge_router.py forest ingest "<path1>" "<path2-or-dir>" --vault <name> --json
@@ -486,4 +491,4 @@ Read [references/forest_protocol.md](references/forest_protocol.md) and
 - Ephemeral assembly: `forest assemble --vault NAME --leaf ...` outputs an ordered bundle and total speaking duration to stdout only; nothing is persisted to the Vault.
 - Scoped broker writes: `forest init-tree|add-branch|add-leaf|add-leaves|replace-leaf|split-leaf|moc sync|attach` support `--preview` and `--idempotency-key` where applicable; `add-branch --body <text|@file|->` creates a full hierarchical branch in one transaction; `add-leaf --level 2..6 [--under <section>]` appends at any outline depth or under an existing parent section; `add-leaves` writes multiple leaves in one transaction. Under `append-create`, `capture_broker.py` authorizes `replace_existing` only for live-verified `type: branch` notes under `200_Area/<Tree>/` (preserving `type: branch`) and scoped MOC files (`200_Area/_Forest_MOC.md` and `200_Area/<Tree>/_MOC.md`, excluding `Biography`/`Investment`); `forest attach` safely copies read-only companion files into `200_Area/<Tree>/_资料/` without modifying or deleting external sources.
 - Shared queries: `query TEXT --vault NAME --forest [--tree TREE]` integrates Forest leaves into `query_evidence` and `evidence expand`.
-- Intake, expansion & legacy-note conversion: follow [references/forest_protocol.md](references/forest_protocol.md) and [assets/forest/voice_calibration.md](assets/forest/voice_calibration.md) for arbitrary-material intake (`收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环`), 3-step `Tree → Branch → Leaf` routing (append-first; ≥3 leaves for a new branch; ≥3 independent branches for a new tree), `<Tree>/_资料/` companion evidence separation, 4-step legacy conversion (`判 → 拆 → 炼 → 验`), and `contexts register` re-scoping after retiring legacy folders.
+- Intake, expansion & legacy-note conversion: follow [references/forest_protocol.md](references/forest_protocol.md), [assets/forest/dropzone_scan_sop.md](assets/forest/dropzone_scan_sop.md), and [assets/forest/voice_calibration.md](assets/forest/voice_calibration.md) for zero-download pre-intake triage (`forest scan`) and arbitrary-material intake (`扫 → 收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环`), 3-step `Tree → Branch → Leaf` routing (append-first; ≥3 leaves for a new branch; ≥3 independent branches for a new tree), `<Tree>/_资料/` companion evidence separation, 4-step legacy conversion (`判 → 拆 → 炼 → 验`), and `contexts register` re-scoping after retiring legacy folders.
