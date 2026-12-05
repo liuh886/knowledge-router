@@ -3,6 +3,25 @@
 > 设计契约：[`docs/forest-content-container-design.zh.md`](file:///D:/Documents/GitHub/knowledge-router/docs/forest-content-container-design.zh.md)  
 > 经验规则：[`tasks/lessons.md`](file:///D:/Documents/GitHub/knowledge-router/tasks/lessons.md)
 
+## 2026-12-05 Forest 收口战役（Phase A–C：基线收口 + `210_Academic` 迁入 + 4 根 D/C 枝干翻新）
+
+> 范围边界：严格排除工作与项目目录（`230_Market`、`232_new_business`、`234_Qatar`）及健康/游记运营区（`221_Sound_Body`），均原位不动。
+
+- [x] Phase A-1：验证 0.3.1 全量 `ruff` + `pytest`（625 passed）并提交干净 Git 基线（`d358404`）
+- [x] Phase A-2：归位误放日志 `20261203_D盘清理与归档记录.md` 至 `200_Area/独立创造与个人系统/_资料/`，全林 5 树恢复 `0 unmigrated`
+- [x] Phase B-1：`210_Academic`（12 篇）只读测绘、全库入链排查与入林蓝图审核
+- [x] Phase B-2：按蓝图将 `210_Academic` 知识精炼落林、Vault 外 SHA-256 冷备、独立只读无损 Diff 审查与退役收口
+- [x] Phase C-1：并行翻新 4 根 D/C 级历史枝干（`Lifebook` 2 根 15 叶 + `能源转型与地球物理` 2 根 9 叶）至全 A 级
+- [x] Phase C-2：独立只读 QA Subagent 对 Phase B 与 Phase C 全部改动执行无损 Diff 与声线验收（3 组独立 QA 全部签发 `APPROVED`）
+- [x] Phase C-3：同步 6 份 `_MOC.md`、更新 `_迁移验收/` 记录、执行 `kr sync --full`（2,075 篇）并复跑 `kr forest check` & `kr forest audit`
+
+#### Review（收口战役验收总结 · 2026-12-05）
+- **基线与健康度跃升**：0.3.1 代码以干净基线 `d358404` 提交（625 passed）；全林从 `5 树 / 40 枝 / 250 叶 / 均分 91.7（A=33, B=3, C=3, D=1）` 提升至 **`5 树 / 41 枝 / 261 叶 / 均分 96.8（A=38, B=3, C=0, D=0）`**，`warnings = 0`、`unmigrated = 0`、`redundancy_pairs = 0`，全部 6 份 `_MOC.md` 均为 `[up_to_date]`。
+- **`210_Academic` 无损退役**：12 篇旧稿全部在 Vault 外完成 SHA-256 核验冷备（`C:/Users/ZOZN109/.codex/backups/forest-retire-210-20261205/manifest_sha256.json`）并经独立五维无损 QA 签发 `APPROVED` 后移入回收站；11 篇吸收记录已写入 `kr forest ledger`；受保护资历层 `Biography/` 与工作/项目目录（`230_Market`、`232_new_business`、`234_Qatar`）、健康游记区（`221_Sound_Body`）零触碰。
+- **4 根历史低分枝干全满分翻新**：`把自己当作方法`（12→100）、`《小王子》寓言`（68→100）、`CCS 地下监测`（60→100）、`海洋混叠采集`（60→100）均通过前后快照逐段字节级 + 资产/公式/URL/原句 100% 保真 QA 审查。
+
+---
+
 ## 0.3.1 Forest 收录 / 整理 / 内化引擎升级（2026-12-03：PM 主导，Subagent 并行落地）
 
 ### Wave 1：并行构建（零文件重叠）
