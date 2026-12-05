@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Any
@@ -13,6 +14,7 @@ from text_document import TextDocument
 FOREST_ROOT_DIR = "200_Area"
 BRANCH_MARKER_TYPE = "branch"
 EXCLUDED_TREE_DIRS = frozenset({"Biography", "Investment"})
+EXCLUDED_TREE_DIRS_FOLDED = frozenset(name.casefold() for name in EXCLUDED_TREE_DIRS)
 DEFAULT_CJK_CPM = 300
 DEFAULT_EN_WPM = 150
 SHORT_MAX_SECONDS = 60.0
@@ -20,11 +22,21 @@ MEDIUM_MAX_SECONDS = 120.0
 DEEP_MAX_SECONDS = 300.0
 VALID_SIZE_BANDS = frozenset({"short", "medium", "deep", "oversized", "empty"})
 DEEP_SHARE_INFO_THRESHOLD = 0.5
+WALL_OF_TEXT_MAX_UNITS = 260
+BULLET_DUMP_MIN_LIST_LINES = 5
+BULLET_DUMP_MIN_RATIO = 0.65
+BULLET_DUMP_MIN_BOLD_LEADINS = 3
 
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^(#{2,6})[ \t]+(.+?)\s*$")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
 _EN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+_LIST_LINE_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+(.+)$")
+_BOLD_LEADIN_RE = re.compile(r"\*\*[^*\n]+?\*\*")
+_HR_LINE_RE = re.compile(r"^[ \t]*(?:[-*_][ \t]*){3,}$")
+_IMAGE_OR_LINK_TOKEN_RE = re.compile(
+    r"!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]*\)|https?://\S+"
+)
 _INVALID_NAME_CHARS = set('<>:"/\\|?*')
 
 
@@ -222,6 +234,8 @@ class ParsedBranch:
     frontmatter: dict[str, Any]
     preamble: str
     leaves: tuple[ParsedLeaf, ...]
+    orphaned_parent_prose: tuple[dict[str, Any], ...] = ()
+    headings: tuple[tuple[int, int, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -233,25 +247,16 @@ class ParsedBranch:
             "preamble": self.preamble,
             "leaf_count": len(self.leaves),
             "leaves": [leaf.to_dict() for leaf in self.leaves],
+            "orphaned_parent_prose": [dict(item) for item in self.orphaned_parent_prose],
         }
 
 
-def parse_branch(
-    tree_name: str,
-    branch_stem: str,
-    relative_path: str,
-    raw: bytes,
-    *,
-    cjk_cpm: int = DEFAULT_CJK_CPM,
-    en_wpm: int = DEFAULT_EN_WPM,
-    include_heading: bool = True,
-) -> ParsedBranch:
-    """Parse one branch Markdown file into preamble and terminal heading leaves (`##`..`######`)."""
-    doc = TextDocument(raw)
-    text = doc.text
+def _scan_headings(
+    text: str,
+) -> tuple[dict[str, Any], int, list[str], list[tuple[int, int, str]]]:
+    """Scan frontmatter and Markdown `##`..`######` headings outside fenced code blocks."""
     meta, body_start_idx = parse_frontmatter(text)
     lines = text.splitlines()
-
     headings: list[tuple[int, int, str]] = []
     in_fence: str | None = None
     for idx in range(body_start_idx, len(lines)):
@@ -270,20 +275,152 @@ def parse_branch(
         if heading_match:
             hashes, title_text = heading_match.groups()
             headings.append((idx, len(hashes), title_text.strip()))
+    return meta, body_start_idx, lines, headings
+
+
+def _is_image_or_link_only_line(stripped: str) -> bool:
+    if not stripped:
+        return False
+    remainder = _IMAGE_OR_LINK_TOKEN_RE.sub("", stripped)
+    return not re.sub(r"[\s,;|/·•\-–—()\[\]]+", "", remainder)
+
+
+def _max_prose_paragraph_units(body: str) -> int:
+    """Compute max CJK-equivalent spoken units (cjk + en * 2) of any prose paragraph."""
+    max_units = 0
+    in_fence: str | None = None
+    buf: list[str] = []
+
+    def _flush() -> None:
+        nonlocal max_units
+        if not buf:
+            return
+        para_text = "\n".join(buf)
+        buf.clear()
+        p_cjk, p_en = _count_spoken_units(para_text)
+        units = p_cjk + p_en * 2
+        if units > max_units:
+            max_units = units
+
+    for line in body.splitlines():
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            _flush()
+            marker = fence_match.group(1)
+            if in_fence is None:
+                in_fence = marker[0]
+            elif marker[0] == in_fence:
+                in_fence = None
+            continue
+        if in_fence is not None:
+            continue
+        stripped = line.strip()
+        if not stripped:
+            _flush()
+            continue
+        if (
+            stripped.startswith("|")
+            or stripped.startswith(">")
+            or _HR_LINE_RE.match(stripped)
+            or _is_image_or_link_only_line(stripped)
+        ):
+            _flush()
+            continue
+        if _LIST_LINE_RE.match(line):
+            _flush()
+            buf.append(line)
+            continue
+        buf.append(line)
+
+    _flush()
+    return max_units
+
+
+def _bullet_dump_stats(body: str) -> tuple[int, int, int]:
+    """Return (list_line_count, non_empty_line_count, bold_leadin_list_lines) outside fences."""
+    in_fence: str | None = None
+    non_empty = 0
+    list_lines = 0
+    bold_list_lines = 0
+
+    for line in body.splitlines():
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if in_fence is None:
+                in_fence = marker[0]
+            elif marker[0] == in_fence:
+                in_fence = None
+            continue
+        if in_fence is not None:
+            continue
+        if not line.strip():
+            continue
+        non_empty += 1
+        if _LIST_LINE_RE.match(line):
+            list_lines += 1
+            if _BOLD_LEADIN_RE.search(line):
+                bold_list_lines += 1
+
+    return list_lines, non_empty, bold_list_lines
+
+
+def parse_branch(
+    tree_name: str,
+    branch_stem: str,
+    relative_path: str,
+    raw: bytes,
+    *,
+    cjk_cpm: int = DEFAULT_CJK_CPM,
+    en_wpm: int = DEFAULT_EN_WPM,
+    include_heading: bool = True,
+) -> ParsedBranch:
+    """Parse one branch Markdown file into preamble and terminal heading leaves (`##`..`######`)."""
+    doc = TextDocument(raw)
+    meta, body_start_idx, lines, headings = _scan_headings(doc.text)
 
     preamble_end = headings[0][0] if headings else len(lines)
     preamble = "\n".join(lines[body_start_idx:preamble_end]).strip()
 
     terminal_items: list[tuple[int, int, int, str, tuple[str, ...]]] = []
+    orphaned_parent_prose: list[dict[str, Any]] = []
     ancestor_stack: list[tuple[int, str]] = []
     for pos_idx, (sec_start, level, heading) in enumerate(headings):
         while ancestor_stack and ancestor_stack[-1][0] >= level:
             ancestor_stack.pop()
+        section_path = tuple(title for _, title in ancestor_stack)
         is_terminal = pos_idx + 1 == len(headings) or headings[pos_idx + 1][1] <= level
         if is_terminal:
             sec_end = headings[pos_idx + 1][0] if pos_idx + 1 < len(headings) else len(lines)
-            section_path = tuple(title for _, title in ancestor_stack)
             terminal_items.append((sec_start, sec_end, level, heading, section_path))
+        else:
+            next_sec_start = headings[pos_idx + 1][0]
+            parent_body = "\n".join(lines[sec_start + 1 : next_sec_start]).strip()
+            if parent_body:
+                p_cjk, p_en = _count_spoken_units(parent_body)
+                if p_cjk + p_en > 0:
+                    last_non_blank = sec_start
+                    for line_idx in range(next_sec_start - 1, sec_start, -1):
+                        if lines[line_idx].strip():
+                            last_non_blank = line_idx
+                            break
+                    spoken_parent = strip_markdown_for_speech(parent_body)
+                    excerpt = (
+                        spoken_parent
+                        if len(spoken_parent) <= 120
+                        else spoken_parent[:117] + "..."
+                    )
+                    orphaned_parent_prose.append(
+                        {
+                            "heading": heading,
+                            "level": level,
+                            "section_path": list(section_path),
+                            "line_start": sec_start + 1,
+                            "line_end": last_non_blank + 1,
+                            "spoken_chars": len(spoken_parent),
+                            "excerpt": excerpt,
+                        }
+                    )
         ancestor_stack.append((level, heading))
 
     counts: dict[str, int] = {}
@@ -357,12 +494,71 @@ def parse_branch(
         frontmatter=meta,
         preamble=preamble,
         leaves=tuple(leaves),
+        orphaned_parent_prose=tuple(orphaned_parent_prose),
+        headings=tuple((idx + 1, lvl, title) for idx, lvl, title in headings),
     )
 
 
 def lint_branch(parsed: ParsedBranch) -> list[dict[str, Any]]:
     """Produce non-blocking SRP and structural diagnostics for one parsed branch."""
     findings: list[dict[str, Any]] = []
+    leaf_by_line = {leaf.line_start: leaf for leaf in parsed.leaves}
+
+    for orphan in parsed.orphaned_parent_prose:
+        findings.append(
+            {
+                "tree": parsed.tree,
+                "branch": parsed.branch,
+                "relative_path": parsed.relative_path,
+                "leaf_id": None,
+                "heading": orphan["heading"],
+                "heading_level": orphan["level"],
+                "section_path": list(orphan["section_path"]),
+                "line_start": orphan["line_start"],
+                "line_end": orphan["line_end"],
+                "spoken_chars": orphan["spoken_chars"],
+                "excerpt": orphan["excerpt"],
+                "duration_sec": None,
+                "size_band": None,
+                "code": "orphaned_parent_prose",
+                "severity": "warning",
+                "message": (
+                    f"非末端父标题 '{orphan['heading']}' 下方在子标题之前存在正文"
+                    f"（{orphan['spoken_chars']} 字符），不会被解析为树叶；建议移入子标题或拆分。"
+                ),
+            }
+        )
+
+    prev_level = 1
+    prev_heading: str | None = None
+    for line_no, level, heading in parsed.headings:
+        if level - prev_level > 1:
+            matched_leaf = leaf_by_line.get(line_no)
+            findings.append(
+                {
+                    "tree": parsed.tree,
+                    "branch": parsed.branch,
+                    "relative_path": parsed.relative_path,
+                    "leaf_id": matched_leaf.leaf_id if matched_leaf else None,
+                    "heading": heading,
+                    "line_start": line_no,
+                    "line_end": matched_leaf.line_end if matched_leaf else line_no,
+                    "duration_sec": matched_leaf.duration_sec if matched_leaf else None,
+                    "size_band": matched_leaf.size_band if matched_leaf else None,
+                    "from_level": prev_level,
+                    "to_level": level,
+                    "previous_heading": prev_heading,
+                    "code": "skipped_heading_level",
+                    "severity": "warning",
+                    "message": (
+                        f"标题层级跳级：从 H{prev_level} 直接跳到 H{level}（'{heading}'），"
+                        f"中间缺少 H{prev_level + 1} 层级。"
+                    ),
+                }
+            )
+        prev_level = level
+        prev_heading = heading
+
     for leaf in parsed.leaves:
         base = {
             "tree": parsed.tree,
@@ -407,6 +603,46 @@ def lint_branch(parsed: ParsedBranch) -> list[dict[str, Any]]:
                     "message": f"同一枝干内存在重复树叶标题 '{leaf.heading}'（第 {leaf.occurrence} 次出现）。",
                 }
             )
+
+        if leaf.body:
+            max_para_units = _max_prose_paragraph_units(leaf.body)
+            if max_para_units > WALL_OF_TEXT_MAX_UNITS:
+                findings.append(
+                    {
+                        **base,
+                        "max_paragraph_units": max_para_units,
+                        "code": "wall_of_text",
+                        "severity": "info",
+                        "message": (
+                            f"树叶存在过长连续段落（{max_para_units} 等效字，超过 {WALL_OF_TEXT_MAX_UNITS} 上限），"
+                            "建议增加分段或拆句以提升可读性与口语节奏。"
+                        ),
+                    }
+                )
+
+            list_lines, non_empty_lines, bold_list_lines = _bullet_dump_stats(leaf.body)
+            if (
+                list_lines >= BULLET_DUMP_MIN_LIST_LINES
+                and non_empty_lines > 0
+                and (list_lines / non_empty_lines) >= BULLET_DUMP_MIN_RATIO
+                and bold_list_lines >= BULLET_DUMP_MIN_BOLD_LEADINS
+            ):
+                findings.append(
+                    {
+                        **base,
+                        "list_line_count": list_lines,
+                        "non_empty_line_count": non_empty_lines,
+                        "list_ratio": round(list_lines / non_empty_lines, 2),
+                        "bold_list_line_count": bold_list_lines,
+                        "code": "bullet_dump",
+                        "severity": "info",
+                        "message": (
+                            f"树叶过度堆砌加粗列表（{list_lines}/{non_empty_lines} 行为列表，其中 "
+                            f"{bold_list_lines} 行带加粗前导），建议改写为连贯观点叙述。"
+                        ),
+                    }
+                )
+
     if len(parsed.leaves) >= 2:
         deep_count = sum(1 for leaf in parsed.leaves if leaf.size_band == "deep")
         if deep_count / len(parsed.leaves) > DEEP_SHARE_INFO_THRESHOLD:
@@ -441,7 +677,7 @@ def validate_tree_name(name: str) -> str:
         or cleaned.startswith((".", "_"))
         or any(ch in _INVALID_NAME_CHARS for ch in cleaned)
         or any(ord(ch) < 32 for ch in cleaned)
-        or cleaned in EXCLUDED_TREE_DIRS
+        or cleaned.casefold() in EXCLUDED_TREE_DIRS_FOLDED
     ):
         raise ValueError(f"Unsafe or reserved tree name: {name!r}")
     return cleaned
@@ -545,6 +781,214 @@ def build_append_leaf(doc: TextDocument, heading: str, body: str, *, level: int 
     hashes = "#" * level
     suffix += f"{hashes} {clean_heading}{nl}{nl}{normalized_body}{nl}"
     return doc.raw + suffix.encode("utf-8")
+
+
+def build_batch_append_leaves(
+    doc: TextDocument,
+    leaves: Sequence[dict[str, Any]],
+) -> bytes:
+    """Append multiple heading leaves (`##`..`######`) at EOF in one byte-preserving pass."""
+    if not leaves:
+        raise ValueError("Batch append requires at least one leaf entry")
+
+    validated: list[tuple[int, str, str]] = []
+    for idx, entry in enumerate(leaves):
+        if not isinstance(entry, dict) or "heading" not in entry or "body" not in entry:
+            raise ValueError(f"Leaf entry #{idx + 1} must be a dict with 'heading' and 'body'")
+        raw_level = entry.get("level", 2)
+        if type(raw_level) is not int or not 2 <= raw_level <= 6:
+            raise ValueError("Leaf heading level must be between 2 and 6")
+        raw_heading = entry["heading"]
+        raw_body = entry["body"]
+        if not isinstance(raw_heading, str) or not isinstance(raw_body, str):
+            raise ValueError(f"Leaf entry #{idx + 1} 'heading' and 'body' must be strings")
+        validated.append(
+            (raw_level, validate_leaf_heading(raw_heading), validate_leaf_body(raw_body))
+        )
+
+    parsed_existing = parse_branch("_", "_", "_batch.md", doc.raw)
+    if parsed_existing.leaves:
+        last_existing = parsed_existing.leaves[-1]
+        first_level = validated[0][0]
+        if (
+            first_level > last_existing.heading_level
+            and _count_spoken_units(last_existing.body) != (0, 0)
+        ):
+            raise ValueError(
+                f"Cannot batch-append level-{first_level} leaf after existing "
+                f"level-{last_existing.heading_level} prose-bearing leaf "
+                f"'{last_existing.heading}': doing so would orphan its prose; "
+                "use split-leaf or an equal/shallower heading level"
+            )
+
+    for idx in range(len(validated) - 1):
+        cur_level, cur_heading, cur_body = validated[idx]
+        next_level, next_heading, _ = validated[idx + 1]
+        if next_level > cur_level and _count_spoken_units(cur_body) != (0, 0):
+            raise ValueError(
+                f"Cannot batch-append level-{next_level} leaf '{next_heading}' after "
+                f"level-{cur_level} prose-bearing leaf '{cur_heading}': "
+                "doing so would orphan its prose; use equal/shallower heading levels "
+                "or split the parent section first"
+            )
+
+    text, nl = doc.text, doc.newline
+    prefix = ""
+    if text:
+        if not text.endswith(("\r", "\n")):
+            prefix = nl * 2
+        elif not text.endswith(nl * 2):
+            prefix = nl
+
+    blocks = [
+        f"{'#' * level} {clean_heading}{nl}{nl}{clean_body.replace(chr(10), nl)}{nl}"
+        for level, clean_heading, clean_body in validated
+    ]
+    suffix = prefix + nl.join(blocks)
+    return doc.raw + suffix.encode("utf-8")
+
+
+def _insert_leaf_before_line(
+    doc: TextDocument,
+    insert_before_idx: int,
+    clean_heading: str,
+    clean_body: str,
+    level: int,
+) -> bytes:
+    raw_lines = doc.text.splitlines(keepends=True)
+    if insert_before_idx >= len(raw_lines):
+        return build_append_leaf(doc, clean_heading, clean_body, level=level)
+    nl = doc.newline
+    prefix = "".join(raw_lines[:insert_before_idx])
+    rest = "".join(raw_lines[insert_before_idx:])
+    sep_before = ""
+    if prefix:
+        if not prefix.endswith(("\r", "\n")):
+            sep_before = nl * 2
+        elif not prefix.endswith(nl * 2):
+            sep_before = nl
+    normalized_body = clean_body.replace("\n", nl)
+    hashes = "#" * level
+    block = f"{sep_before}{hashes} {clean_heading}{nl}{nl}{normalized_body}{nl}{nl}"
+    return doc.encode(prefix + block + rest)
+
+
+def build_insert_leaf(
+    doc: TextDocument,
+    *,
+    heading: str,
+    body: str,
+    level: int | None = None,
+    under_heading: str | None = None,
+    after_leaf_id: str | None = None,
+    tree_name: str = "",
+    branch_stem: str = "",
+    relative_path: str = "",
+) -> bytes:
+    """Insert a leaf at EOF, at the end of a parent heading's subtree, or after an existing leaf."""
+    if under_heading is not None and after_leaf_id is not None:
+        raise ValueError("Specify at most one of 'under_heading' or 'after_leaf_id'")
+
+    clean_heading = validate_leaf_heading(heading)
+    clean_body = validate_leaf_body(body)
+
+    if under_heading is None and after_leaf_id is None:
+        return build_append_leaf(
+            doc, clean_heading, clean_body, level=2 if level is None else level
+        )
+
+    if under_heading is not None:
+        target_parent = under_heading.strip()
+        if not target_parent:
+            raise ValueError("under_heading cannot be empty")
+        _, _, lines, headings = _scan_headings(doc.text)
+        matches = [pos for pos, (_, _, title) in enumerate(headings) if title == target_parent]
+        if not matches:
+            raise ValueError(f"Parent heading not found: {target_parent!r}")
+        if len(matches) > 1:
+            raise ValueError(
+                f"Ambiguous parent heading {target_parent!r}: found {len(matches)} matches"
+            )
+        parent_pos = matches[0]
+        parent_line_idx, parent_level, parent_title = headings[parent_pos]
+
+        if level is None:
+            effective_level = parent_level + 1
+            if effective_level > 6:
+                raise ValueError(
+                    f"Cannot insert child under level-{parent_level} heading '{parent_title}' "
+                    "(exceeds max Markdown heading level 6)"
+                )
+        else:
+            if type(level) is not int or not 2 <= level <= 6:
+                raise ValueError("Leaf heading level must be between 2 and 6")
+            if level <= parent_level:
+                raise ValueError(
+                    f"Child heading level ({level}) must be greater than parent "
+                    f"'{parent_title}' level ({parent_level})"
+                )
+            effective_level = level
+
+        subtree_end_idx = len(lines)
+        for next_pos in range(parent_pos + 1, len(headings)):
+            if headings[next_pos][1] <= parent_level:
+                subtree_end_idx = headings[next_pos][0]
+                break
+
+        has_children = (
+            parent_pos + 1 < len(headings) and headings[parent_pos + 1][1] > parent_level
+        )
+        if not has_children:
+            parent_body = "\n".join(lines[parent_line_idx + 1 : subtree_end_idx]).strip()
+            if parent_body:
+                p_cjk, p_en = _count_spoken_units(parent_body)
+                if p_cjk + p_en > 0:
+                    raise ValueError(
+                        f"Cannot insert child under '{parent_title}': section already contains "
+                        "prose that would become orphaned; use split-leaf or move existing prose "
+                        "into a child leaf first"
+                    )
+
+        return _insert_leaf_before_line(
+            doc, subtree_end_idx, clean_heading, clean_body, effective_level
+        )
+
+    assert after_leaf_id is not None
+    sel_tree, sel_branch, sel_heading, sel_occ = parse_leaf_selector(after_leaf_id)
+    if tree_name and tree_name != sel_tree:
+        raise ValueError(
+            f"after_leaf_id tree {sel_tree!r} does not match target tree {tree_name!r}"
+        )
+    if branch_stem and branch_stem != sel_branch:
+        raise ValueError(
+            f"after_leaf_id branch {sel_branch!r} does not match target branch {branch_stem!r}"
+        )
+    parsed = parse_branch(
+        tree_name or sel_tree,
+        branch_stem or sel_branch,
+        relative_path or f"{FOREST_ROOT_DIR}/{sel_tree}/{sel_branch}.md",
+        doc.raw,
+    )
+    target_leaf = _select_leaf_for_edit(parsed, sel_heading, sel_occ)
+    if level is None:
+        effective_level = target_leaf.heading_level
+    else:
+        if type(level) is not int or not 2 <= level <= 6:
+            raise ValueError("Leaf heading level must be between 2 and 6")
+        effective_level = level
+    if (
+        effective_level > target_leaf.heading_level
+        and _count_spoken_units(target_leaf.body) != (0, 0)
+    ):
+        raise ValueError(
+            f"Cannot insert level-{effective_level} child leaf immediately after "
+            f"level-{target_leaf.heading_level} prose-bearing leaf '{target_leaf.heading}': "
+            "doing so would orphan that leaf's prose; use split-leaf or choose an "
+            "equal/shallower heading level"
+        )
+    return _insert_leaf_before_line(
+        doc, target_leaf.section_end_idx, clean_heading, clean_body, effective_level
+    )
 
 
 def _select_leaf_for_edit(

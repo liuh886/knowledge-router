@@ -1,5 +1,18 @@
 # Vault-adaptive routing protocol
 
+## Forest precedence rule
+
+Evergreen materials (articles, PDFs, reports, technical or domain notes, distilled insights)
+intended for long-term understanding and reuse route to **Forest**
+([references/forest_protocol.md](forest_protocol.md), `200_Area/<Tree>/` `type: branch` books with
+`<Tree>/_资料/` companion evidence) — **NOT** to legacy PARA/Johnny Decimal drawers via bare
+`kr capture`.
+
+Bare `kr capture` / `kr route` applies only to unmigrated operational drawers (active project logs,
+daily/weekly logs, operational streams) or temporary inbox items (`000_Inbox/`) awaiting triage.
+
+## Operational drawer routing
+
 Classification is subordinate to the Vault's detected structure. A semantic category never
 authorizes creation of a new directory.
 

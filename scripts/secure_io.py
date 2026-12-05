@@ -49,6 +49,8 @@ def ensure_directory_tree(base: Path, target: Path) -> Path:
 
 
 def validate_relative_path(relative_path: str, *, allow_hidden: bool = False) -> PurePosixPath:
+    if "\\" in relative_path:
+        raise ValueError(f"Backslashes are not allowed in vault-relative paths: {relative_path}")
     relative = PurePosixPath(relative_path)
     if (
         relative.is_absolute()
@@ -153,6 +155,17 @@ def _windows_information(handle: Any) -> Any:
     return information
 
 
+def _retry_seconds(retry_seconds: float | None = None) -> float:
+    if retry_seconds is not None:
+        return retry_seconds
+    return float(
+        os.environ.get(
+            "KNOWLEDGE_ROUTER_IO_RETRY_SECONDS",
+            "1.5" if os.name == "nt" else "0.0",
+        )
+    )
+
+
 def _windows_open_raw(
     path: Path,
     *,
@@ -172,7 +185,12 @@ def _windows_open_raw(
         if handle != _INVALID_HANDLE_VALUE:
             # Cloud sync services (e.g. Google Drive / OneDrive) on Windows may temporarily
             # hard-link files during upload/snapshot staging. If time remains, retry.
-            if not directory and not allow_hardlinks and time.monotonic() < deadline:
+            if (
+                not directory
+                and disposition == _OPEN_EXISTING
+                and not allow_hardlinks
+                and time.monotonic() < deadline
+            ):
                 info = _windows_information(handle)
                 if info.number_of_links > 1:
                     _close_handle(handle)
@@ -287,8 +305,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         }:
             raise ValueError(f"Unsafe sibling filename: {target_name}")
         target_path = self.parent / target_name
-        if retry_seconds is None:
-            retry_seconds = float(os.environ.get("KNOWLEDGE_ROUTER_IO_RETRY_SECONDS", "1.5" if os.name == "nt" else "0.0"))
+        effective_retry = _retry_seconds(retry_seconds)
         if os.name == "nt":
             access = _GENERIC_READ | (_GENERIC_WRITE if writable else 0)
             share = (
@@ -304,7 +321,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
                 share=share,
                 disposition=_OPEN_EXISTING,
                 directory=False,
-                retry_seconds=retry_seconds,
+                retry_seconds=effective_retry,
                 allow_hardlinks=allow_hardlinks,
             )
             flags = os.O_RDWR if writable else os.O_RDONLY
@@ -329,7 +346,13 @@ class SecureParent(AbstractContextManager["SecureParent"]):
             raise
         return descriptor
 
-    def create_new(self, *, mode: int = 0o600, name: str | None = None) -> int:
+    def create_new(
+        self,
+        *,
+        mode: int = 0o600,
+        name: str | None = None,
+        retry_seconds: float | None = None,
+    ) -> int:
         target_name = name or self.relative.name
         if PurePosixPath(target_name).name != target_name or target_name in {
             "",
@@ -338,6 +361,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         }:
             raise ValueError(f"Unsafe sibling filename: {target_name}")
         target_path = self.parent / target_name
+        effective_retry = _retry_seconds(retry_seconds)
         if os.name == "nt":
             handle = _windows_open_raw(
                 target_path,
@@ -345,6 +369,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
                 share=_FILE_SHARE_READ,
                 disposition=_CREATE_NEW,
                 directory=False,
+                retry_seconds=effective_retry,
             )
             flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
             try:

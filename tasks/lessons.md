@@ -42,3 +42,22 @@
 ### 演进 10（模式 A）：4 本纯主题大树收敛，与历史 Johnny Decimal 抽屉物理隔离
 - **原因**：沿用 `211_Research`、`218_Professional`、`230_Market`、`233_Tech_note` 等旧编号抽屉会把同一核心领域（如 CCUS、AI Agent）撕裂到 3–4 处，还会混入风格迥异的技术手册。
 - **规则**：`200_Area/` 下收敛为 **4 本高内聚主题大树**（`AI与组织思想`、`能源转型与地球物理`、`独立创造与个人系统`、`Lifebook`），树内保证 `unmigrated_note_count = 0`；后续从旧编号目录提炼出的所有 Branch 直接落盘到对应主题大树中，历史存量目录与纯森林大树彻底物理隔离。
+
+### 演进 11（2026-12-01）：历史抽屉清零退役、结构化数据层与森林层双轨分离及 `kr` 上下文防回流封口
+- **原因**：仅迁移正文而保留旧抽屉壳与旧 Context scope（如 `research:ccs` 仍指 `211_Research`、`filing:main` 仍指 `218_Professional`），会在数月后导致新笔记回流到退役目录；同时高频工作汇报/追踪台账若硬拆为 Branch，会污染书籍阅读体验。
+- **规则**：
+  1. **旧抽屉彻底清零退役**：将 `211_Research`、`218_Professional`、`224_Lifebook`、`233_Tech_note` 内保留的跨库锚点与草稿按原文件名移入对应主题大树的 `_资料/`（保持 140+ Zotero/个人里程碑短链零断链），空选题池合并为单页 `_写作选题池.md`，户外游记归入 `221_Sound_Body/户外与旅行/`，旧目录清零移除。
+  2. **双轨边界（Domain Book vs Operational Data）**：复利型领域洞察进入 4 本纯主题大树 Branch；结构化看板/选题池使用 `_` 前缀置顶于大树内或留在专业运营区，不污染 `forest check`。
+  3. **`kr` 上下文封口**：每次目录退役后必须同步更新 `kr contexts register`（Revision 7 起 `research:ccs` 指向 `200_Area/能源转型与地球物理`，`filing:main` 纳入 4 棵纯主题大树并移除旧目录），并运行 `kr sync --full` 刷新 `taxonomy.json`。
+
+### 演进 12（2026-12-02）：森林正文采用“自然流畅、短段递进、事实先行、克制留白”的专栏表达标尺
+- **原因**：用户先对抽象报告腔纠偏（v1），又给出知乎专栏样板校准（避免 v2 用力过猛的密集加粗、括号与编号堆砌），明确期望“自然流畅、适合网络阅读、层层递进、不过多重复也不啰嗦”。
+- **规则**：以用户样板为唯一风格标尺写入 `references/forest_protocol.md`——每段 1–2 句配单句节奏停顿、具体事实开篇、单线递进不复述、关键数据点睛、既杜绝抽象官话也拒绝自媒体夸张腔。
+
+### 演进 13（2026-12-04）：Phase 1–3 收录引擎工程与 Windows 安全边界经验
+- **原因**：独立 Staff QA 审计在 Phase 1–3 全量 Diff 中拦截到 Windows NTFS 大小写绕过、反斜杠路径穿越、`os.replace` TOCTOU 竞态、多文件 `moc sync` 半提交，以及 `--after` / 批量落叶时更深子标题可能静默吞噬父正文等深层边界问题。
+- **规则**：
+  1. **Windows 路径与保护区单点守卫**：`EXCLUDED_TREE_DIRS_FOLDED` 全仓单一真相并统一 `.casefold()` 校验；`secure_io.validate_relative_path` 与 broker 均硬拒绝反斜杠 `\`。
+  2. **零 TOCTOU 文件落盘**：`_资料/` 附件复制使用 `SecureParent.create_new()` 独占创建并在 `--preview` 阶段使用 `lstat()` 拦截悬空软链；多文件同步（`sync_moc`）必须先全量计算校验、再批量生成计划、最后提交。
+  3. **幂等键精准回滚**：`capture_broker` 区分 `write_started=False`（开文件前的瞬时锁/硬链失败直接清理未提交占位行，不锁死 `idempotency_key`）与 `write_started=True`（写后故障走 `NEEDS_RECONCILIATION`）。
+  4. **防父正文静默丢失**：无论 `add-leaf --under`、`--after` 还是 `add-leaves` 批量追加，只要新标题层级深于紧邻的有正文旧叶，必须直接拒绝并提示改用 `split-leaf`。

@@ -119,3 +119,85 @@ def test_transient_hardlink_retries_and_succeeds(tmp_path):
         assert content == b'transient hardlink test data'
     finally:
         t.join()
+
+
+def test_prewrite_transient_failure_does_not_poison_idempotency_key(tmp_path, monkeypatch):
+    from capture_broker import commit_capture_plan, create_document_plan
+
+    monkeypatch.setenv("KNOWLEDGE_ROUTER_IO_RETRY_SECONDS", "0.05")
+    vault = tmp_path / "Vault"
+    (vault / "Inbox").mkdir(parents=True)
+    target = vault / "Inbox" / "retry_note.md"
+    initial = b"# Retry Note\nline 1\n"
+    target.write_bytes(initial)
+
+    registry = VaultRegistry(tmp_path / "State")
+    config = registry.attach(vault, name="retry_test", write_policy="append-create")
+    state = registry.vault_state_dir(config)
+
+    updated = initial + b"line 2\n"
+    plan = create_document_plan(
+        vault,
+        state,
+        "Inbox/retry_note.md",
+        updated,
+        expected_sha256=hashlib.sha256(initial).hexdigest(),
+        idempotency_key="transient-prewrite-key",
+    )
+
+    # 1. Transient hardlink blocks open_existing before any write occurs
+    temp_link = tmp_path / "transient_commit_link.md"
+    os.link(target, temp_link)
+    try:
+        with pytest.raises(ValueError, match="Hard-linked"):
+            commit_capture_plan(vault, state, plan)
+    finally:
+        temp_link.unlink()
+    assert target.read_bytes() == initial
+
+    # 2. On Windows, transient sharing violation also blocks pre-write without poisoning the key
+    if os.name == "nt":
+        with target.open("a+b"):
+            with pytest.raises(PermissionError):
+                commit_capture_plan(vault, state, plan)
+        assert target.read_bytes() == initial
+
+    # 3. Once transient condition clears, retrying the EXACT same plan & idempotency_key succeeds!
+    committed = commit_capture_plan(vault, state, plan)
+    assert committed.status == "committed"
+    assert target.read_bytes() == updated
+
+    # 4. Subsequent replay with same idempotency_key returns idempotent_replay without duplicate write
+    replay = commit_capture_plan(vault, state, plan)
+    assert replay.status == "idempotent_replay"
+    assert target.read_bytes() == updated
+
+
+def test_create_new_honors_io_retry_seconds_and_preserves_exclusivity(tmp_path, monkeypatch):
+    import secure_io
+
+    monkeypatch.setenv("KNOWLEDGE_ROUTER_IO_RETRY_SECONDS", "0.25")
+    assert secure_io._retry_seconds() == pytest.approx(0.25)
+
+    recorded_retry: list[float] = []
+    if os.name == "nt":
+        real_open_raw = secure_io._windows_open_raw
+
+        def spy_open_raw(*args, **kwargs):
+            if kwargs.get("disposition") == secure_io._CREATE_NEW:
+                recorded_retry.append(kwargs.get("retry_seconds", -1.0))
+            return real_open_raw(*args, **kwargs)
+
+        monkeypatch.setattr(secure_io, "_windows_open_raw", spy_open_raw)
+
+    with SecureParent(tmp_path, "fresh.md") as guard:
+        fd = guard.create_new()
+        try:
+            os.write(fd, b"hello")
+        finally:
+            os.close(fd)
+        with pytest.raises(FileExistsError):
+            guard.create_new()
+
+    if os.name == "nt":
+        assert recorded_retry == [pytest.approx(0.25), pytest.approx(0.25)]

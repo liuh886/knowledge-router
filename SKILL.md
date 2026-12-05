@@ -1,6 +1,6 @@
 ---
 name: knowledge-router
-description: Source-cited retrieval, capture and Context maintenance over local vaults; local literature discovery, critical evidence review, cross-document synthesis and manuscript research.
+description: Source-cited retrieval, capture, Forest arbitrary-material ingestion/structuring/internalization (`200_Area` living trees), and Context maintenance over local vaults; local literature discovery, critical evidence review, cross-document synthesis and manuscript research.
 ---
 
 # KnowledgeRouter
@@ -8,6 +8,46 @@ description: Source-cited retrieval, capture and Context maintenance over local 
 Use `scripts/knowledge_router.py` as the stable entry point. All registry, taxonomy, index,
 audit, and idempotency data stays outside Vaults under `~/.knowledge-router/vaults` by default
 (with seamless legacy fallback to `~/.ductor/vaults`, or overridden via `KNOWLEDGE_ROUTER_STATE_ROOT`).
+
+## Architecture map (four-layer hierarchy)
+
+KnowledgeRouter separates raw capture, living synthesis, external evidence, and governance views so new knowledge always has one unambiguous home:
+1. **Raw Intake & Domain Ledgers (`streams`)**: `000_Inbox/{idea,memo,todo}` and protected `Biography/` / `Investment/` streams record raw facts and ledgers only.
+2. **Primary Living Knowledge Layer (`forest`)**: `200_Area/<Tree>/` pure domain Book/Wiki trees (`type: branch` chapters + terminal heading leaves) with `<Tree>/_资料/` companion evidence (`_` prefix excluded from branch scans). **For any knowledge absorption, tree/branch expansion, or traditional-note conversion task, read [references/forest_protocol.md](references/forest_protocol.md) first** (`2 containers · 3 bands · 1 MOC`, 3-step `Tree → Branch → Leaf` routing, and 4-step `判 → 拆 → 炼 → 验` conversion SOP).
+3. **External Literature Evidence (`research`)**: Read-only external library mirrors, chunk indexes, and source-cited synthesis; distilled insights promote into `forest`.
+4. **Scoped Governance & Read-Only Views (`contexts`)**: Scoped briefs, link/quality diagnostics, and maintenance agendas; external compiled cards (`<vault>_compiled/`) and knowledge pages (`<vault>_knowledge/`) are opt-in read-only audit/review derivatives and do not compete with `forest` as the primary living shelf.
+
+## Forest intake & internalization (primary knowledge workflow)
+
+When the user drops external files (`.pdf`, `.txt`, `.md`, Office docs, HTML, web articles, or notes) to absorb and internalize into the knowledge base, route to **Forest** (`200_Area/<Tree>/`, NOT legacy folders via bare `capture`). Follow [references/forest_protocol.md](references/forest_protocol.md) and its calibration assets:
+- Voice anchor ("自然流畅的网络专栏风"): [assets/forest/voice_calibration.md](assets/forest/voice_calibration.md)
+- Mandatory 1-screen pre-write blueprint: [assets/forest/intake_blueprint_template.md](assets/forest/intake_blueprint_template.md)
+- 6-point pre/post-commit QA rubric: [assets/forest/style_qa_checklist.md](assets/forest/style_qa_checklist.md)
+- Multi-source topic clustering & synthesis SOP: [assets/forest/multi_source_synthesis_sop.md](assets/forest/multi_source_synthesis_sop.md)
+- Lossless migration & refurbishment audit rubric: [assets/forest/lossless_audit_rubric.md](assets/forest/lossless_audit_rubric.md)
+
+End-to-end intake & refurbishment cheatsheet (`收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环`):
+
+```bash
+# 1. Ingest & parse single file or multi-source batch/directory (UTF-8/GB18030, PDF, Office, HTML, clustering + MinerU hint)
+python scripts/knowledge_router.py forest ingest "<external-path>" --vault <name> --json
+python scripts/knowledge_router.py forest ingest "<path1>" "<path2-or-dir>" --vault <name> --json
+# 2. Suggest target Tree / Branch / overlapping leaves & check dedup status
+python scripts/knowledge_router.py forest suggest "<topic-or-summary>" --file "<external-path>" --vault <name> --json
+python scripts/knowledge_router.py forest ledger list --vault <name> --json
+# 3. Present 1-screen Pre-Write Intake Blueprint to user and wait for confirmation
+# 4. Offload heavy tables/images/raw PDFs to 200_Area/<Tree>/_资料/ (read-only copy; source untouched)
+python scripts/knowledge_router.py forest attach "<external-path>" --tree <Tree> --vault <name> --json
+# 5. Write distilled column-voice leaves (single branch, targeted section, or batch transaction)
+python scripts/knowledge_router.py forest add-branch <Tree> <Branch> --vault <name> --body @draft.md
+python scripts/knowledge_router.py forest add-leaf <Tree> <Branch> --vault <name> --under "<Section>" --heading "<Leaf>" --body @leaf.md
+python scripts/knowledge_router.py forest add-leaves <Tree> <Branch> --vault <name> --spec @leaves.json
+# 6. Verify structure, refresh two-level _MOC.md, record external provenance ledger, and audit quality/redundancy
+python scripts/knowledge_router.py forest check --vault <name> --json
+python scripts/knowledge_router.py forest moc sync --vault <name> --json
+python scripts/knowledge_router.py forest ledger record --tree <Tree> --branch <Branch> --source "<external-path>" --vault <name> --json
+python scripts/knowledge_router.py forest audit --vault <name> --json
+```
 
 ## Runtime and authoring basis
 
@@ -444,5 +484,6 @@ Read [references/forest_protocol.md](references/forest_protocol.md) and
 - Hierarchical branches, terminal leaves: branches may use natural `##`..`######` section hierarchy (`section_path`); every terminal heading section (having no deeper sub-heading beneath it) is a Leaf.
 - Single Responsibility Principle: each leaf delivers one cognitive increment or coherent module under 3-tier sizing (`short <= 60s`, `medium 60-120s`, `deep 120-300s`, `oversized > 300s` warning + `deep_heavy_branch` info guardrail disclosed via `speaking_rate_basis`; `forest check` inspects without blocking writes).
 - Ephemeral assembly: `forest assemble --vault NAME --leaf ...` outputs an ordered bundle and total speaking duration to stdout only; nothing is persisted to the Vault.
-- Scoped broker writes: `forest init-tree|add-branch|add-leaf|replace-leaf|split-leaf` support `--preview` and `--idempotency-key`; `add-branch --body <text|@file|->` creates a full hierarchical branch in one transaction; `add-leaf --level 2..6` appends at any outline depth; under `append-create`, `capture_broker.py` authorizes `replace_existing` only for live-verified `type: branch` notes under `200_Area/<Tree>/` that preserve `type: branch` (never unmigrated notes, `_`-prefixed files, nested folders, or `Biography`/`Investment`).
+- Scoped broker writes: `forest init-tree|add-branch|add-leaf|add-leaves|replace-leaf|split-leaf|moc sync|attach` support `--preview` and `--idempotency-key` where applicable; `add-branch --body <text|@file|->` creates a full hierarchical branch in one transaction; `add-leaf --level 2..6 [--under <section>]` appends at any outline depth or under an existing parent section; `add-leaves` writes multiple leaves in one transaction. Under `append-create`, `capture_broker.py` authorizes `replace_existing` only for live-verified `type: branch` notes under `200_Area/<Tree>/` (preserving `type: branch`) and scoped MOC files (`200_Area/_Forest_MOC.md` and `200_Area/<Tree>/_MOC.md`, excluding `Biography`/`Investment`); `forest attach` safely copies read-only companion files into `200_Area/<Tree>/_资料/` without modifying or deleting external sources.
 - Shared queries: `query TEXT --vault NAME --forest [--tree TREE]` integrates Forest leaves into `query_evidence` and `evidence expand`.
+- Intake, expansion & legacy-note conversion: follow [references/forest_protocol.md](references/forest_protocol.md) and [assets/forest/voice_calibration.md](assets/forest/voice_calibration.md) for arbitrary-material intake (`收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环`), 3-step `Tree → Branch → Leaf` routing (append-first; ≥3 leaves for a new branch; ≥3 independent branches for a new tree), `<Tree>/_资料/` companion evidence separation, 4-step legacy conversion (`判 → 拆 → 炼 → 验`), and `contexts register` re-scoping after retiring legacy folders.

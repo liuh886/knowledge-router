@@ -8,19 +8,30 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from forest_audit import DEFAULT_MIN_SIMILARITY, DEFAULT_TOP_REFURBISH
+from forest_intake import DEFAULT_MAX_BATCH_FILES, DEFAULT_MAX_CHUNK_CHARS
 from forest_parser import DEFAULT_CJK_CPM, DEFAULT_EN_WPM
 from forest_service import (
     add_branch,
     add_leaf,
+    add_leaves,
     assemble_leaves,
+    attach_asset,
+    audit_forest,
     check_forest,
+    ingest_materials_for_vault,
     init_tree,
+    ledger_find,
+    ledger_list,
+    ledger_record,
     list_branches,
     list_leaves,
     list_trees,
     replace_leaf,
     search_leaves,
     split_leaf,
+    suggest_placement,
+    sync_moc,
 )
 from registry import VaultConfig, VaultRegistry
 from secure_io import secure_read_bytes
@@ -34,6 +45,27 @@ def _load_text_arg(raw_value: str) -> str:
         path = Path(raw_value[1:]).expanduser().absolute()
         return secure_read_bytes(path.parent, path.name).decode("utf-8-sig")
     return raw_value
+
+
+def _load_leaves_spec(raw_value: str) -> list[dict[str, Any]]:
+    raw = _load_text_arg(raw_value)
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list) or not parsed:
+        raise ValueError(
+            "--spec must decode to a non-empty JSON array of {heading, body[, level]} objects"
+        )
+    items: list[dict[str, Any]] = []
+    for idx, entry in enumerate(parsed, start=1):
+        if not isinstance(entry, dict) or "heading" not in entry or "body" not in entry:
+            raise ValueError(f"Leaf spec entry #{idx} must be an object with 'heading' and 'body'")
+        item: dict[str, Any] = {
+            "heading": entry["heading"],
+            "body": entry["body"],
+        }
+        if "level" in entry and entry["level"] is not None:
+            item["level"] = entry["level"]
+        items.append(item)
+    return items
 
 
 def _load_split_parts(args: argparse.Namespace) -> list[tuple[str, str]]:
@@ -105,6 +137,17 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     _add_rate_args(p_check)
     p_check.add_argument("--json", action="store_true")
 
+    p_audit = fsub.add_parser(
+        "audit",
+        help="Run read-only quality grading, cross-leaf redundancy, and refurbishment queue audit",
+    )
+    p_audit.add_argument("--vault")
+    p_audit.add_argument("--tree")
+    p_audit.add_argument("--min-similarity", type=float, default=DEFAULT_MIN_SIMILARITY)
+    p_audit.add_argument("--top", type=int, default=DEFAULT_TOP_REFURBISH)
+    _add_rate_args(p_audit)
+    p_audit.add_argument("--json", action="store_true")
+
     p_assemble = fsub.add_parser(
         "assemble",
         help="Ephemerally assemble selected leaves to stdout with total speaking duration (never persists)",
@@ -139,17 +182,51 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     p_add_branch.add_argument("--idempotency-key")
     p_add_branch.add_argument("--json", action="store_true")
 
-    p_add_leaf = fsub.add_parser("add-leaf", help="Append a ##..###### leaf to an existing `type: branch` note")
+    p_add_leaf = fsub.add_parser(
+        "add-leaf",
+        help="Append or insert a ##..###### leaf into an existing `type: branch` note",
+    )
     p_add_leaf.add_argument("tree")
     p_add_leaf.add_argument("branch")
     p_add_leaf.add_argument("--vault")
     p_add_leaf.add_argument("--heading", required=True)
-    p_add_leaf.add_argument("--level", type=int, default=2, choices=(2, 3, 4, 5, 6))
+    p_add_leaf.add_argument("--level", type=int, default=None, choices=(2, 3, 4, 5, 6))
+    p_add_leaf.add_argument(
+        "--under",
+        dest="under_heading",
+        help="Insert as a child at the end of this parent heading's subtree",
+    )
+    p_add_leaf.add_argument(
+        "--after",
+        dest="after_leaf_id",
+        help="Insert immediately after an existing leaf id (<tree>/<branch>#<heading>)",
+    )
+    p_add_leaf.add_argument("--expected-sha256")
     p_add_leaf.add_argument("--body", required=True, help="Inline text, @file path, or - for stdin")
     _add_rate_args(p_add_leaf)
     p_add_leaf.add_argument("--preview", action="store_true")
     p_add_leaf.add_argument("--idempotency-key")
     p_add_leaf.add_argument("--json", action="store_true")
+
+    p_add_leaves = fsub.add_parser(
+        "add-leaves",
+        help="Batch-append multiple leaves into an existing `type: branch` note in one transaction",
+    )
+    p_add_leaves.add_argument("tree")
+    p_add_leaves.add_argument("branch")
+    p_add_leaves.add_argument(
+        "--spec",
+        "--from-json",
+        required=True,
+        dest="spec",
+        help="JSON array (inline, @file path, or - for stdin) of {heading, body[, level]} objects",
+    )
+    p_add_leaves.add_argument("--vault")
+    p_add_leaves.add_argument("--expected-sha256")
+    _add_rate_args(p_add_leaves)
+    p_add_leaves.add_argument("--preview", action="store_true")
+    p_add_leaves.add_argument("--idempotency-key")
+    p_add_leaves.add_argument("--json", action="store_true")
 
     p_replace = fsub.add_parser("replace-leaf", help="Replace one leaf in a verified `type: branch` note")
     p_replace.add_argument("leaf_id")
@@ -173,6 +250,93 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     p_split.add_argument("--preview", action="store_true")
     p_split.add_argument("--idempotency-key")
     p_split.add_argument("--json", action="store_true")
+
+    p_ingest = fsub.add_parser(
+        "ingest",
+        help="Read-only preprocess of one or more local files or directories into a Forest intake bundle",
+    )
+    p_ingest.add_argument("paths", nargs="+", help="One or more local files or directories to ingest")
+    p_ingest.add_argument("--vault")
+    p_ingest.add_argument("--max-chunk-chars", type=int, default=DEFAULT_MAX_CHUNK_CHARS)
+    p_ingest.add_argument("--max-files", type=int, default=DEFAULT_MAX_BATCH_FILES)
+    p_ingest.add_argument("--ocr", action="store_true")
+    p_ingest.add_argument("--xberg", default=None, help="Optional path to xberg OCR binary")
+    p_ingest.add_argument("--officecli", default=None, help="Optional path to officecli binary")
+    p_ingest.add_argument("--json", action="store_true")
+
+    p_suggest = fsub.add_parser(
+        "suggest",
+        help="Suggest target Forest Tree, Branch, overlapping leaves, and dedup status",
+    )
+    p_suggest.add_argument("query", nargs="?", default=None)
+    p_suggest.add_argument("--file", dest="source_path", help="Local material file to inspect")
+    p_suggest.add_argument("--vault")
+    p_suggest.add_argument("--top-trees", type=int, default=3)
+    p_suggest.add_argument("--top-branches", type=int, default=5)
+    p_suggest.add_argument("--top-leaves", type=int, default=8)
+    p_suggest.add_argument("--json", action="store_true")
+
+    p_attach = fsub.add_parser(
+        "attach",
+        help="Copy an external companion file into 200_Area/<Tree>/_资料/ (source untouched)",
+    )
+    p_attach.add_argument("path")
+    p_attach.add_argument("--tree", required=True)
+    p_attach.add_argument("--vault")
+    p_attach.add_argument("--name", dest="target_name")
+    p_attach.add_argument("--subdir")
+    p_attach.add_argument("--preview", action="store_true")
+    p_attach.add_argument("--json", action="store_true")
+
+    p_moc = fsub.add_parser("moc", help="Non-destructive Forest MOC maintenance")
+    moc_sub = p_moc.add_subparsers(dest="moc_command", required=True)
+    p_moc_sync = moc_sub.add_parser(
+        "sync",
+        help="Non-destructively sync 200_Area/<Tree>/_MOC.md and 200_Area/_Forest_MOC.md",
+    )
+    p_moc_sync.add_argument("--tree")
+    p_moc_sync.add_argument("--vault")
+    p_moc_sync.add_argument("--preview", action="store_true")
+    _add_rate_args(p_moc_sync)
+    p_moc_sync.add_argument("--json", action="store_true")
+
+    p_ledger = fsub.add_parser(
+        "ledger",
+        help="Inspect or record external Forest ingestion provenance & deduplication entries",
+    )
+    ledger_sub = p_ledger.add_subparsers(dest="ledger_command", required=True)
+
+    p_ledger_list = ledger_sub.add_parser("list", help="List recent ingestion provenance entries")
+    p_ledger_list.add_argument("--vault")
+    p_ledger_list.add_argument("--tree")
+    p_ledger_list.add_argument("--limit", type=int, default=50)
+    p_ledger_list.add_argument("--json", action="store_true")
+
+    p_ledger_find = ledger_sub.add_parser(
+        "find", help="Find matching ingestion entries by source file, SHA-256, or filename"
+    )
+    p_ledger_find.add_argument("--vault")
+    p_ledger_find.add_argument("--source", dest="source_path")
+    p_ledger_find.add_argument("--sha256", dest="source_sha256")
+    p_ledger_find.add_argument("--name", dest="source_name")
+    p_ledger_find.add_argument("--tree")
+    p_ledger_find.add_argument("--json", action="store_true")
+
+    p_ledger_record = ledger_sub.add_parser(
+        "record", help="Record or update an external Forest ingestion provenance entry"
+    )
+    p_ledger_record.add_argument("--tree", required=True)
+    p_ledger_record.add_argument("--branch", required=True)
+    p_ledger_record.add_argument("--source", dest="source_path")
+    p_ledger_record.add_argument("--sha256", dest="source_sha256")
+    p_ledger_record.add_argument("--name", dest="source_name")
+    p_ledger_record.add_argument("--archive-path", default="")
+    p_ledger_record.add_argument("--leaf-id", action="append", default=[], dest="leaf_ids")
+    p_ledger_record.add_argument("--locator", action="append", default=[], dest="locators")
+    p_ledger_record.add_argument("--status", default="ingested")
+    p_ledger_record.add_argument("--notes", default="")
+    p_ledger_record.add_argument("--vault")
+    p_ledger_record.add_argument("--json", action="store_true")
 
 
 def run_forest_command(
@@ -259,6 +423,50 @@ def run_forest_command(
             return 1
         return 0
 
+    if cmd == "audit":
+        res = audit_forest(
+            registry,
+            config,
+            tree=args.tree,
+            min_similarity=args.min_similarity,
+            top_refurbish=args.top,
+            cjk_cpm=args.cjk_cpm,
+            en_wpm=args.en_wpm,
+        )
+        summary = res["summary"]
+        grades = summary["grade_distribution"]
+        lines = [
+            f"Forest audit: {summary['tree_count']} trees, {summary['branch_count']} branches, "
+            f"{summary['leaf_count']} leaves | avg_score={summary['average_branch_score']} "
+            f"(A={grades['A']}, B={grades['B']}, C={grades['C']}, D={grades['D']})",
+            f"Findings: warnings={summary['warning_count']}, info={summary['info_count']}, "
+            f"redundancy_pairs={summary['redundancy_pair_count']}, "
+            f"refurbish_queue={summary['refurbishment_count']}",
+        ]
+        queue = res["refurbishment_queue"]
+        if queue:
+            lines.append("Refurbishment queue:")
+            for item in queue:
+                issue_str = ", ".join(f"{k}={v}" for k, v in item["issues"].items()) or "none"
+                action_str = ", ".join(item["recommended_actions"]) or "review"
+                lines.append(
+                    f"  - [{item['grade']}:{item['score']:>3}] {item['tree']}/{item['branch']} "
+                    f"({item['leaf_count']} leaves) | issues: {issue_str} | actions: {action_str}"
+                )
+        else:
+            lines.append("Refurbishment queue: (all branches clean)")
+
+        if res["redundancy_pairs"]:
+            lines.append("Top redundant leaf pairs:")
+            for pair in res["redundancy_pairs"][:5]:
+                terms = ", ".join(pair["shared_terms"])
+                lines.append(
+                    f"  - [{pair['scope']} sim={pair['similarity']:.2f}] "
+                    f"{pair['leaf_a']} <-> {pair['leaf_b']} ({terms})"
+                )
+        emit(res, json_output=args.json, message="\n".join(lines))
+        return 0
+
     if cmd == "assemble":
         res = assemble_leaves(
             registry,
@@ -313,7 +521,27 @@ def run_forest_command(
             heading=args.heading,
             body=body,
             level=args.level,
+            under_heading=args.under_heading,
+            after_leaf_id=args.after_leaf_id,
+            expected_sha256=args.expected_sha256,
             preview=args.preview,
+            idempotency_key=args.idempotency_key,
+            cjk_cpm=args.cjk_cpm,
+            en_wpm=args.en_wpm,
+        )
+        emit(res, json_output=args.json, message=res.get("message"))
+        return 2 if res.get("status") == "applied_pending_index" else 0
+
+    if cmd == "add-leaves":
+        leaves_spec = _load_leaves_spec(args.spec)
+        res = add_leaves(
+            registry,
+            args.tree,
+            args.branch,
+            leaves_spec,
+            vault_ref=config,
+            preview=args.preview,
+            expected_sha256=args.expected_sha256,
             idempotency_key=args.idempotency_key,
             cjk_cpm=args.cjk_cpm,
             en_wpm=args.en_wpm,
@@ -353,5 +581,187 @@ def run_forest_command(
         )
         emit(res, json_output=args.json, message=res.get("message"))
         return 2 if res.get("status") == "applied_pending_index" else 0
+
+    if cmd == "ingest":
+        res = ingest_materials_for_vault(
+            registry,
+            args.paths,
+            vault_ref=config,
+            max_chunk_chars=args.max_chunk_chars,
+            max_files=args.max_files,
+            ocr=args.ocr,
+            xberg=args.xberg,
+            officecli=args.officecli,
+        )
+        if res.get("mode") == "multi":
+            agg = res["aggregate_stats"]
+            lines = [
+                f"Batch ingested {agg['succeeded_count']}/{agg['total_sources']} sources "
+                f"(failed={agg['failed_count']}, clusters={len(res['source_clusters'])})",
+                f"Totals: {agg['total_chars']} chars, {agg['total_chunks']} chunks, "
+                f"~{agg['total_spoken_duration_sec']}s",
+            ]
+            if res.get("truncated_by_max_files"):
+                lines.append(
+                    f"Note: capped at --max-files={res['max_files']} "
+                    f"({res['skipped_overflow_count']} extra files skipped)"
+                )
+            for src in res["sources"]:
+                st = src["stats"]
+                lines.append(
+                    f"  - {src['source_name']} ({src['parser']}, {st['total_chars']} chars, "
+                    f"{st['chunk_count']} chunks, dedup={src.get('dedup_status') or 'n/a'})"
+                )
+            if res["source_clusters"]:
+                lines.append("Topic clusters:")
+                for cl in res["source_clusters"]:
+                    names = ", ".join(cl.get("source_names") or cl["sources"])
+                    terms = ", ".join(cl["shared_terms"][:6])
+                    suffix = f" | shared: {terms}" if terms else ""
+                    lines.append(f"  - Cluster #{cl['cluster_id']}: {names}{suffix}")
+            if agg["mineru_recommended_sources"]:
+                lines.append(
+                    "MinerU recommended: " + ", ".join(agg["mineru_recommended_sources"])
+                )
+            for fail in res["failed_sources"]:
+                lines.append(f"Failed: {fail['source_path']} -> {fail['error']}")
+            lines.append(f"Guidance: {res['synthesis_guidance']}")
+            emit(res, json_output=args.json, message="\n".join(lines))
+            return 0
+
+        stats = res["stats"]
+        lines = [
+            f"Ingested {res['source_name']} ({res['parser']}, encoding={res['detected_encoding'] or 'n/a'})",
+            f"Stats: {stats['total_chars']} chars, {stats['chunk_count']} chunks, ~{stats['spoken_duration_sec']}s",
+            f"SHA-256: {res['source_sha256'][:16]}... | dedup={res.get('dedup_status') or 'n/a'}",
+        ]
+        if res.get("parser_handoff_hint"):
+            lines.append(f"Hint: {res['parser_handoff_hint']}")
+        for warn in res.get("warnings", []):
+            lines.append(f"Warning: {warn}")
+        emit(res, json_output=args.json, message="\n".join(lines))
+        return 0
+
+    if cmd == "suggest":
+        if (args.query is None or not str(args.query).strip()) and not args.source_path:
+            raise ValueError("Provide a query or --file <path> for `forest suggest`")
+        res = suggest_placement(
+            registry,
+            query=args.query,
+            source_path=args.source_path,
+            vault_ref=config,
+            top_trees=args.top_trees,
+            top_branches=args.top_branches,
+            top_leaves=args.top_leaves,
+        )
+        lines = [
+            f"Forest suggest: dedup={res['dedup_status']}, action={res['action_hint']}"
+        ]
+        if res["candidate_trees"]:
+            trees_str = ", ".join(
+                f"{t['tree']} ({t['score']})" for t in res["candidate_trees"]
+            )
+            lines.append(f"Trees: {trees_str}")
+        if res["candidate_branches"]:
+            branches_str = ", ".join(
+                f"{b['tree']}/{b['branch']} ({b['score']})" for b in res["candidate_branches"]
+            )
+            lines.append(f"Branches: {branches_str}")
+        if res["overlapping_leaves"]:
+            lines.append("Overlapping leaves:")
+            for leaf in res["overlapping_leaves"][:5]:
+                lines.append(f"  - [{leaf['score']}] {leaf['leaf_id']}")
+        emit(res, json_output=args.json, message="\n".join(lines))
+        return 0
+
+    if cmd == "attach":
+        res = attach_asset(
+            registry,
+            args.path,
+            tree=args.tree,
+            target_name=args.target_name,
+            subdir=args.subdir,
+            preview=args.preview,
+            vault_ref=config,
+        )
+        msg = f"[{res['status']}] {res['relative_path']} -> {res['wikilink']}"
+        emit(res, json_output=args.json, message=msg)
+        return 0
+
+    if cmd == "moc":
+        if args.moc_command == "sync":
+            res = sync_moc(
+                registry,
+                config,
+                tree=args.tree,
+                preview=args.preview,
+                cjk_cpm=args.cjk_cpm,
+                en_wpm=args.en_wpm,
+            )
+            emit(res, json_output=args.json, message=res.get("message"))
+            return 2 if res.get("status") == "applied_pending_index" else 0
+        raise ValueError(f"Unknown forest moc command: {args.moc_command}")
+
+    if cmd == "ledger":
+        lcmd = args.ledger_command
+        if lcmd == "list":
+            res = ledger_list(
+                registry,
+                vault_ref=config,
+                tree=args.tree,
+                limit=args.limit,
+            )
+            lines = [
+                f"#{rec['id']} [{rec['status']}] {rec['source_name']} -> "
+                f"{rec['tree']}/{rec['branch']} ({rec['source_sha256'][:12]})"
+                for rec in res["records"]
+            ]
+            emit(res, json_output=args.json, message="\n".join(lines) or "(no ledger records)")
+            return 0
+
+        if lcmd == "find":
+            res = ledger_find(
+                registry,
+                vault_ref=config,
+                source_path=args.source_path,
+                source_sha256=args.source_sha256,
+                source_name=args.source_name,
+                tree=args.tree,
+            )
+            lines = [
+                f"Ledger find: dedup={res['dedup_status']} "
+                f"(exact={len(res['exact_hash_matches'])}, "
+                f"same_name_other_hash={len(res['same_name_other_hash_matches'])})"
+            ]
+            for rec in res["exact_hash_matches"]:
+                lines.append(
+                    f"  - [exact] {rec['source_name']} -> {rec['tree']}/{rec['branch']}"
+                )
+            for rec in res["same_name_other_hash_matches"]:
+                lines.append(
+                    f"  - [updated] {rec['source_name']} -> {rec['tree']}/{rec['branch']}"
+                )
+            emit(res, json_output=args.json, message="\n".join(lines))
+            return 0
+
+        if lcmd == "record":
+            res = ledger_record(
+                registry,
+                vault_ref=config,
+                source_path=args.source_path,
+                source_sha256=args.source_sha256,
+                source_name=args.source_name,
+                archive_path=args.archive_path,
+                tree=args.tree,
+                branch=args.branch,
+                leaf_ids=tuple(args.leaf_ids),
+                locators=tuple(args.locators),
+                status=args.status,
+                notes=args.notes,
+            )
+            emit(res, json_output=args.json, message=res.get("message"))
+            return 0
+
+        raise ValueError(f"Unknown forest ledger command: {lcmd}")
 
     raise ValueError(f"Unknown forest command: {cmd}")

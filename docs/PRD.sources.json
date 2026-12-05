@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-11-02T10:06:02.835534+00:00",
+  "checked_at": "2026-11-30T15:07:55.878671+00:00",
   "prd_path": "D:/Documents/GitHub/knowledge-router/docs/PRD.md",
-  "prd_sha256": "ae2af797e70e006f5a25c64ed0b8441b9278dcfcc54ee561171d267794bfd3ba",
-  "active_version": "0.2.2",
-  "active_release_fingerprint": "500751bc745dad008dce0bab704c16d26f79805c8c60c75e98d4757034ae1b55",
+  "prd_sha256": "7aa01c7017ee803a38bde6649b868e6b650056f034833a55519d8c91d3fc7593",
+  "active_version": "0.3.0",
+  "active_release_fingerprint": "081615f0a4418f98cf10ca7fd9ed1df220cb2220bcd932641afe8869e6400643",
   "sources": [
     {
       "id": "S01",
@@ -81,44 +81,111 @@
         "start": 1,
         "end": 97
       },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S08",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/forest_commands.py",
+      "sha256": "488b57ffd8a0a7c01568a3cbc3ba275d8d849b7ceb36e304e995484c72055920",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 61,
+        "end": 357
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S09",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/forest_service.py",
+      "sha256": "01501947927959f1e4de6529a1ca95c3796cc4709d769dec935eceb23debe9c1",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 54,
+        "end": 915
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S10",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/query_service.py",
+      "sha256": "41c8fee3d1072e258947a9a1e38dfe13fe147156c93de999a2fdf11fd9255e58",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 41,
+        "end": 170
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S11",
+      "path": "D:/Documents/GitHub/knowledge-router/references/forest_protocol.md",
+      "sha256": "829705a08f6664ddac18c8eea21e692fd11c4a64abfb9eb1a7904dc374d3745d",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 13,
+        "end": 59
+      },
       "matches_active_release_bytes": false
+    },
+    {
+      "id": "S12",
+      "path": "D:/Documents/GitHub/knowledge-router/docs/development-plan.zh.md",
+      "sha256": "59f1ab9ea68d7fe1fca41a95eab4ac7ba7dc565a3ed10d44f18a689229607673",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 18,
+        "end": 30
+      },
+      "matches_active_release_bytes": true
+    },
+    {
+      "id": "S13",
+      "path": "D:/Documents/GitHub/knowledge-router/scripts/evidence_commands.py",
+      "sha256": "725a7a1f8c17f65d7b6e093015827cf04c0bbc30b98e049370637f14d5e8c6b5",
+      "line_kind": "original_source_lines",
+      "line_range": {
+        "start": 12,
+        "end": 69
+      },
+      "matches_active_release_bytes": true
     }
   ],
   "validation": {
-    "parsed_command_count": 25,
+    "parsed_command_count": 28,
     "commands": [
-      "kr research attach D:/ResearchMirrors/CCUS --name ccus --sources D:/ResearchSources/CCUS --backend sqlite --json",
+      "kr query \"传统企业为什么很难落地 AI？\" --vault VAULT_NAME --forest --limit 6 --json",
+      "kr forest leaves --vault VAULT_NAME --tree \"AI与组织思想\" --branch \"AI与组织变革\" --json",
+      "kr forest assemble --vault VAULT_NAME --leaf LEAF_ID_1 --leaf LEAF_ID_2 --format json",
+      "kr research attach \"D:/ResearchMirrors/CCUS\" --name ccus --sources \"D:/ResearchSources/CCUS\" --backend sqlite --json",
       "kr research list --json",
       "kr research mirror --lib ccus --json",
       "kr research index --lib ccus --status --json",
-      "kr research mirror --sources D:/ResearchSources/report.pdf --mirror-dir D:/ResearchMirrors/one-report --json",
-      "kr research search 研究关键词 --mirror-dir D:/ResearchMirrors/one-report --json",
-      "kr research search 运输成本 --lib ccus -n 10 --json",
+      "kr research mirror --sources \"D:/ResearchSources/report.pdf\" --mirror-dir \"D:/ResearchMirrors/one-report\" --json",
+      "kr research search \"研究关键词\" --mirror-dir \"D:/ResearchMirrors/one-report\" --json",
+      "kr research search \"运输成本\" --lib ccus -n 10 --json",
       "kr research extract CHUNK_ID --lib ccus --json",
       "kr research expand CHUNK_ID --lib ccus --before 1 --after 1 --max-chars 6000 --json",
       "kr research extract DOC_ID --lib ccus --page 15 --json",
-      "kr research extract DOC_ID --lib ccus --locator /body/p[2] --json",
-      "kr research extract DOC_ID --lib ccus --locator /Sheet1/B2 --json",
-      "kr research search CO2 transport cost distance --lib ccus -n 10 --json",
-      "kr research search 运输距离 规模利用率 --lib ccus -n 10 --json",
-      "kr research search transport cost sensitivity uncertainty --lib ccus -n 10 --json",
+      "kr research extract DOC_ID --lib ccus --locator \"/body/p[2]\" --json",
+      "kr research extract DOC_ID --lib ccus --locator \"/Sheet1/B2\" --json",
+      "kr research search \"CO2 transport cost distance\" --lib ccus -n 10 --json",
+      "kr research search \"运输距离 规模利用率\" --lib ccus -n 10 --json",
+      "kr research search \"transport cost sensitivity uncertainty\" --lib ccus -n 10 --json",
       "kr research extract CHUNK_ID --lib ccus --json",
-      "kr research synthesize --claim 运输距离如何影响成本 --evidence-file D:/ResearchOutputs/evidence.json --lib ccus --markdown",
-      "kr research office inspect D:/ResearchDrafts/paper.docx --json",
-      "kr research office verify D:/ResearchDrafts/paper.docx --lib ccus --limit 15 --json",
-      "kr research office inspect D:/ResearchSources/slides.pptx --json",
-      "kr research office inspect D:/ResearchSources/data.xlsx --json",
-      "kr query 运输成本 --vault VAULT_NAME --lib ccus --budget-tokens 4000 --json",
-      "kr query 研究问题 --lib ccus --lib REPORTS_LIBRARY --json",
-      "kr query 项目问题 --vault VAULT_NAME --projects --json",
-      "kr evidence expand --record-file D:/ResearchOutputs/query.json --evidence-id EVIDENCE_ID --json"
+      "kr research synthesize --claim \"运输距离如何影响成本\" --evidence-file \"D:/ResearchOutputs/evidence.json\" --lib ccus --markdown",
+      "kr research office inspect \"D:/ResearchDrafts/paper.docx\" --json",
+      "kr research office verify \"D:/ResearchDrafts/paper.docx\" --lib ccus --limit 15 --json",
+      "kr research office inspect \"D:/ResearchSources/slides.pptx\" --json",
+      "kr research office inspect \"D:/ResearchSources/data.xlsx\" --json",
+      "kr query \"运输成本\" --vault VAULT_NAME --lib ccus --budget-tokens 4000 --json",
+      "kr query \"研究问题\" --lib ccus --lib REPORTS_LIBRARY --json",
+      "kr query \"项目问题\" --vault VAULT_NAME --projects --json",
+      "kr evidence expand --record-file \"D:/ResearchOutputs/query.json\" --evidence-id EVIDENCE_ID --json"
     ],
-    "help_checked": [
-      "research --help",
-      "research expand --help",
-      "query --help",
-      "research synthesize --help"
-    ],
-    "scope": "Documentation-only validation; data commands were parsed, not executed. No source library or Vault was modified."
+    "scope": "Research and Forest examples were parsed using the verified active runtime.",
+    "observed_smoke_checks": [
+      "Two read-only Forest topics completed query, scoped chapter listing, ordered assembly, and version-checked evidence reopening.",
+      "An isolated Vault and SQLite research library completed chapter preview and apply, Forest and research lookup and reopening, leaf revision and lookup, and stale-reference refusal."
+    ]
   }
 }

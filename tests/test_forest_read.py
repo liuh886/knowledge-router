@@ -322,3 +322,185 @@ def test_deep_heavy_branch_guardrail():
     ).encode("utf-8")
     balanced_findings = lint_branch(parse_branch("T", "Balanced", "200_Area/T/Balanced.md", balanced_raw))
     assert "deep_heavy_branch" not in [f["code"] for f in balanced_findings]
+
+
+def test_orphaned_parent_prose_detection_and_lint(forest_vault):
+    raw = (
+        "---\ntype: branch\n---\n\n"
+        "# 章节标题\n\n"
+        "## 有孤立正文的父节\n\n"
+        "这段父标题下方的正文在子标题之前，不会被解析成独立树叶。\n\n"
+        "### 子叶一\n\n"
+        "子叶一内容。\n\n"
+        "## 干净父节\n\n"
+        "### 子叶二\n\n"
+        "子叶二内容。\n\n"
+        "## 仅注释父节\n\n"
+        "<!-- 仅注释不应报警 -->\n\n"
+        "### 子叶三\n\n"
+        "子叶三内容。\n"
+    ).encode("utf-8")
+    parsed = parse_branch("T", "Orphan", "200_Area/T/Orphan.md", raw)
+    assert len(parsed.orphaned_parent_prose) == 1
+    orphan = parsed.orphaned_parent_prose[0]
+    assert orphan["heading"] == "有孤立正文的父节"
+    assert orphan["level"] == 2
+    assert orphan["section_path"] == []
+    assert orphan["line_start"] < orphan["line_end"]
+    assert orphan["spoken_chars"] > 0
+    assert "不会" in orphan["excerpt"]
+    assert len(parsed.to_dict()["orphaned_parent_prose"]) == 1
+
+    findings = lint_branch(parsed)
+    orphan_findings = [f for f in findings if f["code"] == "orphaned_parent_prose"]
+    assert len(orphan_findings) == 1
+    assert orphan_findings[0]["severity"] == "warning"
+    assert orphan_findings[0]["heading"] == "有孤立正文的父节"
+
+    # Existing fixture branch with parent intro prose also surfaces orphaned_parent_prose
+    registry, config, _ = forest_vault
+    report = check_forest(registry, config)
+    assert any(
+        f["code"] == "orphaned_parent_prose" and f["heading"] == "第一章：基础模型"
+        for f in report["findings"]
+    )
+
+
+def test_skipped_heading_level_lint():
+    skipped_raw = (
+        "---\ntype: branch\n---\n\n"
+        "# 标题\n\n"
+        "## 二级父节\n\n"
+        "#### 直接跳到四级\n\n"
+        "跳级正文。\n\n"
+        "## 正常二级\n\n"
+        "### 正常三级\n\n"
+        "正常正文。\n"
+    ).encode("utf-8")
+    findings = lint_branch(parse_branch("T", "Skip", "200_Area/T/Skip.md", skipped_raw))
+    skip_findings = [f for f in findings if f["code"] == "skipped_heading_level"]
+    assert len(skip_findings) == 1
+    assert skip_findings[0]["severity"] == "warning"
+    assert skip_findings[0]["from_level"] == 2
+    assert skip_findings[0]["to_level"] == 4
+    assert skip_findings[0]["heading"] == "直接跳到四级"
+
+    # Starting directly at H3 without H2 also flags skipped level (1 -> 3)
+    h3_start_raw = b"---\ntype: branch\n---\n\n### First H3\n\nBody text.\n"
+    h3_findings = lint_branch(parse_branch("T", "StartH3", "200_Area/T/StartH3.md", h3_start_raw))
+    assert any(
+        f["code"] == "skipped_heading_level" and f["from_level"] == 1 and f["to_level"] == 3
+        for f in h3_findings
+    )
+
+    # Normal progression (## -> ### -> #### -> ##) has zero skipped_heading_level findings
+    clean_raw = (
+        "---\ntype: branch\n---\n\n"
+        "## A\n\n### B\n\n#### C\n\n内容一。\n\n## D\n\n内容二。\n"
+    ).encode("utf-8")
+    clean_findings = lint_branch(parse_branch("T", "Clean", "200_Area/T/Clean.md", clean_raw))
+    assert "skipped_heading_level" not in [f["code"] for f in clean_findings]
+
+
+def test_readability_lints_wall_of_text_and_bullet_dump():
+    long_cjk_para = "这是一个用于检验超长连续段落的中文测试句子没有分段。" * 14  # > 260 CJK chars
+    long_en_para = " ".join(["signal"] * 135)  # 135 * 2 = 270 > 260
+    short_para = "这是一段节奏清晰、控制在六十字以内的独立段落。"
+    excluded_blocks = (
+        "```python\n" + ("# " + "longcodeword " * 160 + "\n") + "```\n\n"
+        "| ColA | ColB |\n| --- | --- |\n| " + ("表格里的文字不计入纯正文段落 " * 30) + " | ok |\n\n"
+        "> " + ("引用块里的长段文字不计入墙文检测。" * 25) + "\n\n"
+        "![diagram](https://example.com/a/very/long/path/diagram.png)\n\n"
+        "https://example.com/some/very/long/link/only/line\n\n"
+        "简短收尾句。"
+    )
+    bullet_dump_body = (
+        "简短开场。\n"
+        "- **第一点**：解释一。\n"
+        "- **第二点**：解释二。\n"
+        "- **第三点**：解释三。\n"
+        "- **第四点**：解释四。\n"
+        "- 第五点：普通列表项。\n"
+    )
+    clean_bullets_body = (
+        "第一段完整叙述观点。\n\n"
+        "第二段展开逻辑因果。\n\n"
+        "第三段补充案例。\n\n"
+        "- **要点一**：简述。\n"
+        "- **要点二**：简述。\n"
+        "- **要点三**：简述。\n"
+        "- 要点四：简述。\n"
+        "- 要点五：简述。\n"
+    )
+    raw = (
+        "---\ntype: branch\n---\n\n"
+        f"## 中文墙文\n\n{long_cjk_para}\n\n"
+        f"## 英文墙文\n\n{long_en_para}\n\n"
+        f"## 良好分段\n\n{short_para}\n\n{short_para}\n\n{short_para}\n\n"
+        f"## 代码表格引用豁免\n\n{excluded_blocks}\n\n"
+        f"## 加粗列表堆砌\n\n{bullet_dump_body}\n\n"
+        f"## 列表比例正常\n\n{clean_bullets_body}\n"
+    ).encode("utf-8")
+
+    parsed = parse_branch("T", "Voice", "200_Area/T/Voice.md", raw)
+    findings = lint_branch(parsed)
+
+    wall_findings = [f for f in findings if f["code"] == "wall_of_text"]
+    assert {f["leaf_id"] for f in wall_findings} == {"T/Voice#中文墙文", "T/Voice#英文墙文"}
+    assert all(f["severity"] == "info" and f["max_paragraph_units"] > 260 for f in wall_findings)
+
+    bullet_findings = [f for f in findings if f["code"] == "bullet_dump"]
+    assert [f["leaf_id"] for f in bullet_findings] == ["T/Voice#加粗列表堆砌"]
+    assert bullet_findings[0]["severity"] == "info"
+
+
+def test_route_engine_forest_awareness_and_stream_guards(tmp_path):
+    from route_engine import resolve_route
+    from taxonomy_scanner import scan_taxonomy
+
+    vault = tmp_path / "vault"
+    (vault / "000_Inbox").mkdir(parents=True)
+    (vault / "200_Area" / "Biography").mkdir(parents=True)
+    (vault / "200_Area" / "Biography" / "biography.2026.md").write_text(
+        "# Bio\n", encoding="utf-8"
+    )
+    (vault / "200_Area" / "Investment").mkdir(parents=True)
+    (vault / "200_Area" / "Investment" / "investment.2026.md").write_text(
+        "# Inv\n", encoding="utf-8"
+    )
+    (vault / "200_Area" / "224_Handbook").mkdir(parents=True)
+    (vault / "200_Area" / "224_Handbook" / "Communication.md").write_text(
+        "---\ntype: branch\n---\n\n## Hook\n\nOne concept.\n", encoding="utf-8"
+    )
+    (vault / "200_Area" / "234_Legacy").mkdir(parents=True)
+    (vault / "200_Area" / "234_Legacy" / "Plain.md").write_text(
+        "# Legacy plain note\n", encoding="utf-8"
+    )
+
+    profile = scan_taxonomy(vault)
+
+    bio = resolve_route("Biography reflection on career move", profile, vault_root=vault)
+    assert not bio.relative_target_path.startswith("200_Area/Biography")
+    assert bio.relative_target_path.startswith("000_Inbox/")
+    assert bio.recommended_command and "kr streams append biography" in bio.recommended_command
+
+    inv = resolve_route("Investment thesis on energy storage", profile, vault_root=vault)
+    assert not inv.relative_target_path.startswith("200_Area/Investment")
+    assert inv.relative_target_path.startswith("000_Inbox/")
+    assert inv.recommended_command and "kr streams append investment" in inv.recommended_command
+
+    forest = resolve_route("Handbook note about storytelling", profile, vault_root=vault)
+    assert not forest.relative_target_path.startswith("200_Area/224_Handbook")
+    assert forest.relative_target_path.startswith("000_Inbox/")
+    assert forest.forest_tree == "224_Handbook"
+    assert (
+        forest.recommended_command
+        and 'kr forest suggest "224_Handbook"' in forest.recommended_command
+        and "kr forest add-branch 224_Handbook <Branch>" in forest.recommended_command
+        and "--tree" not in forest.recommended_command
+    )
+
+    legacy = resolve_route("Legacy engineering checklist", profile, vault_root=vault)
+    assert legacy.relative_target_path.startswith("200_Area/234_Legacy/")
+    assert legacy.intent == "area_knowledge"
+    assert legacy.forest_tree is None

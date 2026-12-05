@@ -16,7 +16,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator, Protocol
 
-from forest_parser import EXCLUDED_TREE_DIRS, FOREST_ROOT_DIR, is_forest_branch
+from forest_parser import (
+    EXCLUDED_TREE_DIRS,
+    EXCLUDED_TREE_DIRS_FOLDED,
+    FOREST_ROOT_DIR,
+    is_forest_branch,
+)
 from registry import FileLock, VaultConfig, VaultRegistry
 from secure_io import SecureParent, secure_read_bytes, validate_relative_path
 from text_document import newline_style as _newline_style
@@ -24,6 +29,8 @@ from text_document import newline_style as _newline_style
 _PLAN_SCHEMA = 3
 _PLAN_ID = re.compile(r"^[a-f0-9]{32}$")
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_OPERATION_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+FOREST_MOC_OPERATION = "forest_moc_sync"
 
 
 class RoutingLike(Protocol):
@@ -57,6 +64,7 @@ class CapturePlan:
     expires_at: str
     plan_sha256: str
     original_base64: str = ""
+    operation: str = ""
 
     @property
     def payload(self) -> bytes:
@@ -66,6 +74,8 @@ class CapturePlan:
         result = asdict(self)
         if self.schema_version == 2:
             result.pop("original_base64")
+        if not self.operation:
+            result.pop("operation")
         return result
 
     @classmethod
@@ -94,6 +104,7 @@ class CapturePlan:
             expires_at=str(raw["expires_at"]),
             plan_sha256=str(raw["plan_sha256"]),
             original_base64=str(raw.get("original_base64", "")),
+            operation=str(raw.get("operation", "")),
         )
         _validate_plan(plan, check_expiry=False)
         return plan
@@ -145,6 +156,8 @@ def _validate_plan(plan: CapturePlan, *, check_expiry: bool = True) -> None:
         actions.add("replace_existing")
     if plan.action not in actions:
         raise RuntimeError("Invalid capture plan action")
+    if plan.operation and not _OPERATION_NAME.fullmatch(plan.operation):
+        raise RuntimeError("Invalid capture plan operation")
     try:
         payload = plan.payload
     except (ValueError, TypeError) as exc:
@@ -205,6 +218,8 @@ def _safe_destination(vault_root: Path, relative_path: str) -> Path:
 
 def _is_verified_forest_branch(root: Path, relative_path: str) -> bool:
     """Allow scoped `replace_existing` only for direct `type: branch` notes under 200_Area/<Tree>/."""
+    if "\\" in relative_path:
+        return False
     try:
         parts = validate_relative_path(relative_path).parts
     except ValueError:
@@ -214,6 +229,7 @@ def _is_verified_forest_branch(root: Path, relative_path: str) -> bool:
     tree_name, branch_name = parts[1], parts[2]
     if (
         tree_name in EXCLUDED_TREE_DIRS
+        or tree_name.casefold() in EXCLUDED_TREE_DIRS_FOLDED
         or tree_name.startswith((".", "_"))
         or branch_name.startswith((".", "_"))
         or not branch_name.casefold().endswith(".md")
@@ -224,6 +240,49 @@ def _is_verified_forest_branch(root: Path, relative_path: str) -> bool:
     except (OSError, ValueError, PermissionError):
         return False
     return is_forest_branch(raw_branch)
+
+
+def _is_verified_forest_moc(vault_root: Path, relative_path: str) -> bool:
+    """Allow scoped MOC sync ONLY for `200_Area/_Forest_MOC.md` or `200_Area/<Tree>/_MOC.md`."""
+    if "\\" in relative_path:
+        return False
+    try:
+        parts = validate_relative_path(relative_path).parts
+    except ValueError:
+        return False
+    if parts[0] != FOREST_ROOT_DIR:
+        return False
+    if len(parts) == 2:
+        if parts[1] != "_Forest_MOC.md":
+            return False
+    elif len(parts) == 3:
+        tree_name, filename = parts[1], parts[2]
+        if (
+            filename != "_MOC.md"
+            or tree_name in EXCLUDED_TREE_DIRS
+            or tree_name.casefold() in EXCLUDED_TREE_DIRS_FOLDED
+            or tree_name.startswith((".", "_"))
+        ):
+            return False
+    else:
+        return False
+    try:
+        with SecureParent(vault_root, relative_path):
+            pass
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return True
+
+
+def _is_forest_scoped_replace(root: Path, plan: CapturePlan) -> bool:
+    """Return True iff `replace_existing` is authorized under `append-create` for Forest targets."""
+    if plan.action != "replace_existing":
+        return False
+    if _is_verified_forest_branch(root, plan.relative_path) and is_forest_branch(plan.payload):
+        return True
+    if plan.operation == FOREST_MOC_OPERATION and _is_verified_forest_moc(root, plan.relative_path):
+        return True
+    return False
 
 
 def _read_descriptor(descriptor: int) -> bytes:
@@ -395,13 +454,17 @@ def create_document_plan(
     *,
     expected_sha256: str | None,
     idempotency_key: str | None = None,
+    operation: str = "",
 ) -> CapturePlan:
     """Freeze exact document bytes against an explicit source basis (None means missing).
 
     Appends preserve the entire original prefix. A non-prefix edit is a separate
-    operation, backed up in the plan and authorized only by reviewed-edit at commit.
+    operation, backed up in the plan and authorized only by reviewed-edit at commit
+    (or scoped Forest branch / Forest MOC sync under append-create).
     No directory creation or collision renaming is performed by this interface.
     """
+    if operation and not _OPERATION_NAME.fullmatch(operation):
+        raise ValueError("Invalid capture plan operation")
     registry, config, root, state = _registered_context(vault_root, state_dir)
     _safe_destination(root, relative_path)
     try:
@@ -461,6 +524,7 @@ def create_document_plan(
             expires_at=(created + timedelta(days=1)).isoformat(),
             plan_sha256="",
             original_base64=original,
+            operation=operation,
         ),
     )
 
@@ -651,7 +715,26 @@ def _reconcile_prepared(
     raise RuntimeError("Prepared mutation needs manual reconciliation; no retry was written")
 
 
-def _apply_plan(root: Path, plan: CapturePlan, destination: Path) -> tuple[str | None, str]:
+def _delete_prepared_row(
+    state: Path,
+    state_guard: SecureParent,
+    key: str,
+) -> None:
+    """Release an uncommitted PREPARED ledger reservation after a pre-write failure."""
+    with _ledger(state, state_guard) as connection:
+        connection.execute(
+            "DELETE FROM mutations WHERE idempotency_key=? AND status='PREPARED'",
+            (key,),
+        )
+
+
+def _apply_plan(
+    root: Path,
+    plan: CapturePlan,
+    destination: Path,
+    *,
+    write_state: dict[str, bool] | None = None,
+) -> tuple[str | None, str]:
     payload = plan.payload
     if plan.action == "replace_existing":
         with SecureParent(root, plan.relative_path) as parent:
@@ -661,6 +744,8 @@ def _apply_plan(root: Path, plan: CapturePlan, destination: Path) -> tuple[str |
                 if _sha256(before) != plan.expected_sha256 or len(before) != plan.before_size:
                     raise RuntimeError(f"Compare-and-swap failed for {plan.relative_path}")
                 os.lseek(descriptor, 0, os.SEEK_SET)
+                if write_state is not None:
+                    write_state["started"] = True
                 written = os.write(descriptor, payload)
                 if written != len(payload):
                     os.fsync(descriptor)
@@ -686,6 +771,8 @@ def _apply_plan(root: Path, plan: CapturePlan, destination: Path) -> tuple[str |
                     )
                 if os.lseek(descriptor, 0, os.SEEK_END) != plan.before_size:
                     raise RuntimeError("Append target size changed immediately before write")
+                if write_state is not None:
+                    write_state["started"] = True
                 written = os.write(descriptor, payload)
                 os.fsync(descriptor)
                 if written != len(payload):
@@ -705,6 +792,8 @@ def _apply_plan(root: Path, plan: CapturePlan, destination: Path) -> tuple[str |
     with SecureParent(root, plan.relative_path) as parent:
         descriptor = parent.create_new()
         try:
+            if write_state is not None:
+                write_state["started"] = True
             written = os.write(descriptor, payload)
             os.fsync(descriptor)
             if written != len(payload):
@@ -738,8 +827,7 @@ def commit_capture_plan(
             config.write_policy == "reviewed-edit"
             or (
                 config.write_policy == "append-create"
-                and _is_verified_forest_branch(root, plan.relative_path)
-                and is_forest_branch(plan.payload)
+                and _is_forest_scoped_replace(root, plan)
             )
         ):
             raise PermissionError("Full document edits require --write-policy reviewed-edit")
@@ -752,8 +840,7 @@ def commit_capture_plan(
             forest_scoped = (
                 plan.action == "replace_existing"
                 and current.write_policy == "append-create"
-                and _is_verified_forest_branch(root, plan.relative_path)
-                and is_forest_branch(plan.payload)
+                and _is_forest_scoped_replace(root, plan)
             )
             allowed = (
                 {"reviewed-edit", "append-create"}
@@ -803,16 +890,22 @@ def commit_capture_plan(
                 replay = _reconcile_prepared(state, state_guard, root, plan, destination)
                 if replay is not None:
                     return replay
+            write_state = {"started": False}
             try:
-                before_hash, after_hash = _apply_plan(root, plan, destination)
-            except Exception as exc:
-                _mark_status(
-                    state,
-                    state_guard,
-                    plan.idempotency_key,
-                    status="NEEDS_RECONCILIATION",
-                    error=f"{type(exc).__name__}: {exc}",
+                before_hash, after_hash = _apply_plan(
+                    root, plan, destination, write_state=write_state
                 )
+            except Exception as exc:
+                if not write_state["started"]:
+                    _delete_prepared_row(state, state_guard, plan.idempotency_key)
+                else:
+                    _mark_status(
+                        state,
+                        state_guard,
+                        plan.idempotency_key,
+                        status="NEEDS_RECONCILIATION",
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
                 raise
             committed = _mark_status(
                 state,

@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -17,7 +19,11 @@ from capture_broker import (
     MutationResult,
     create_capture_plan,
 )
+from forest_parser import EXCLUDED_TREE_DIRS_FOLDED, FOREST_ROOT_DIR, is_forest_branch
+from secure_io import is_reparse, secure_read_source_bytes
 from taxonomy_scanner import TaxonomyProfile, scan_taxonomy
+
+_EXCLUDED_STREAM_AREAS = EXCLUDED_TREE_DIRS_FOLDED
 
 
 @dataclass(slots=True)
@@ -32,6 +38,8 @@ class RoutingResult:
     suggested_tags: list[str] = field(default_factory=list)
     suggested_wikilinks: list[str] = field(default_factory=list)
     suggested_frontmatter: dict[str, Any] = field(default_factory=dict)
+    forest_tree: str | None = None
+    recommended_command: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -80,6 +88,49 @@ def _action_for(vault_root: Path, relative_path: str, preferred: str) -> str:
     return preferred if (vault_root / Path(relative_path)).is_file() else "create_new"
 
 
+def _is_forest_tree_dir(vault_root: Path, area_path: str) -> bool:
+    """Return True if `200_Area/<Tree>` contains at least one direct `type: branch` note."""
+    parts = PurePosixPath(area_path).parts
+    if len(parts) != 2 or parts[0] != FOREST_ROOT_DIR:
+        return False
+    tree_name = parts[1]
+    if tree_name.startswith((".", "_")) or tree_name.casefold() in _EXCLUDED_STREAM_AREAS:
+        return False
+    directory = vault_root / FOREST_ROOT_DIR / tree_name
+    try:
+        dir_info = directory.lstat()
+    except OSError:
+        return False
+    if (
+        not stat.S_ISDIR(dir_info.st_mode)
+        or stat.S_ISLNK(dir_info.st_mode)
+        or is_reparse(dir_info)
+    ):
+        return False
+    try:
+        entries = sorted(os.scandir(directory), key=lambda item: item.name.casefold())
+    except OSError:
+        return False
+    for child in entries:
+        if child.name.startswith((".", "_")) or not child.name.casefold().endswith(".md"):
+            continue
+        child_path = directory / child.name
+        try:
+            info = child_path.lstat()
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or stat.S_ISLNK(info.st_mode)
+                or is_reparse(info)
+            ):
+                continue
+            raw = secure_read_source_bytes(vault_root, f"{area_path}/{child.name}")
+        except (OSError, ValueError, PermissionError):
+            continue
+        if is_forest_branch(raw):
+            return True
+    return False
+
+
 def resolve_route(
     text: str, profile: TaxonomyProfile, *, vault_root: Path | None = None
 ) -> RoutingResult:
@@ -96,10 +147,18 @@ def resolve_route(
             matched_project = project
             break
     matched_area: str | None = None
+    matched_excluded_stream: str | None = None
     if not matched_project:
         for area in profile.active_areas:
             simplified = re.sub(r"^\d{3}_", "", area).casefold()
             if area.casefold() in folded or (simplified and simplified in folded):
+                if (
+                    profile.area_dir == FOREST_ROOT_DIR
+                    and area.casefold() in _EXCLUDED_STREAM_AREAS
+                ):
+                    if matched_excluded_stream is None:
+                        matched_excluded_stream = area
+                    continue
                 matched_area = area
                 break
 
@@ -161,6 +220,9 @@ def resolve_route(
     is_reference = any(word in folded for word in reference_words)
     is_idea = any(word in folded for word in idea_words)
 
+    forest_tree: str | None = None
+    recommended_command: str | None = None
+
     if matched_project:
         project_base = _existing_directory(root, profile.project_dir)
         project_dir = (
@@ -199,15 +261,35 @@ def resolve_route(
     elif matched_area:
         area_base = _existing_directory(root, profile.area_dir)
         area_path = _existing_directory(root, f"{area_base}/{matched_area}") if area_base else None
-        target_dir = area_path or _capture_directory(root, profile)
-        filename = f"{_slugify(text)}.md"
-        relative = PurePosixPath(target_dir, filename).as_posix()
-        action = "create_new"
-        intent = "area_knowledge"
-        reasoning = f"匹配现有长期领域目录 {matched_area}"
-        confidence = 0.88 if area_path else 0.76
-        tags = ["area", re.sub(r"^\d{3}_", "", matched_area).casefold()]
-        links = [f"[[{matched_area}]]"]
+        if area_path and _is_forest_tree_dir(root, area_path):
+            forest_tree = matched_area
+            target_dir = _capture_directory(root, profile)
+            filename = f"{today}-{_slugify(text)}.md"
+            relative = PurePosixPath(target_dir, filename).as_posix()
+            action = "create_new"
+            intent = "forest_tree_capture"
+            recommended_command = (
+                f'kr forest suggest "{matched_area}" '
+                f"(or: kr forest add-branch {matched_area} <Branch> / kr forest add-leaf {matched_area} <Branch> ...)"
+            )
+            reasoning = (
+                f"目录 {area_path} 是 Forest 知识树（包含 type: branch 枝干），"
+                f"通用 capture 不直接创建裸笔记；建议使用 {recommended_command}，"
+                f"默认回退到 {target_dir}"
+            )
+            confidence = 0.88
+            tags = ["forest", re.sub(r"^\d{3}_", "", matched_area).casefold()]
+            links = [f"[[{matched_area}]]"]
+        else:
+            target_dir = area_path or _capture_directory(root, profile)
+            filename = f"{_slugify(text)}.md"
+            relative = PurePosixPath(target_dir, filename).as_posix()
+            action = "create_new"
+            intent = "area_knowledge"
+            reasoning = f"匹配现有长期领域目录 {matched_area}"
+            confidence = 0.88 if area_path else 0.76
+            tags = ["area", re.sub(r"^\d{3}_", "", matched_area).casefold()]
+            links = [f"[[{matched_area}]]"]
     elif is_reference:
         target_dir = _existing_directory(root, profile.resource_dir) or _capture_directory(
             root, profile
@@ -225,10 +307,22 @@ def resolve_route(
         filename = f"{today}-{_slugify(text)}.md"
         relative = PurePosixPath(target_dir, filename).as_posix()
         action = "create_new"
-        intent = "fleeting_idea" if is_idea else "unclassified_capture"
-        reasoning = "未可靠匹配项目或领域，回退到现有收件箱或仓库根目录"
-        confidence = 0.80 if profile.inbox_dir else 0.65
-        tags = ["inbox", "idea"] if is_idea else ["inbox"]
+        if matched_excluded_stream is not None:
+            stream_name = matched_excluded_stream.lower()
+            intent = "stream_capture_redirect"
+            recommended_command = f"kr streams append {stream_name} ..."
+            reasoning = (
+                f"200_Area/{matched_excluded_stream} 属于专用记录流（streams），"
+                f"通用 capture 不直接写入该目录；请使用 {recommended_command}，"
+                f"默认回退到 {target_dir}"
+            )
+            confidence = 0.82 if profile.inbox_dir else 0.68
+            tags = ["inbox", stream_name]
+        else:
+            intent = "fleeting_idea" if is_idea else "unclassified_capture"
+            reasoning = "未可靠匹配项目或领域，回退到现有收件箱或仓库根目录"
+            confidence = 0.80 if profile.inbox_dir else 0.65
+            tags = ["inbox", "idea"] if is_idea else ["inbox"]
         links = []
 
     frontmatter = {
@@ -248,6 +342,8 @@ def resolve_route(
         suggested_tags=tags,
         suggested_wikilinks=links,
         suggested_frontmatter=frontmatter,
+        forest_tree=forest_tree,
+        recommended_command=recommended_command,
     )
 
 
@@ -305,6 +401,8 @@ def main() -> int:
         print(f"Target: {routing.relative_target_path}")
         print(f"Action: {routing.action}; confidence: {routing.confidence:.2f}")
         print(routing.reasoning)
+        if routing.recommended_command:
+            print(f"Recommended: {routing.recommended_command}")
     return 0
 
 

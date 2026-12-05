@@ -3,6 +3,34 @@
 > 设计契约：[`docs/forest-content-container-design.zh.md`](file:///D:/Documents/GitHub/knowledge-router/docs/forest-content-container-design.zh.md)  
 > 经验规则：[`tasks/lessons.md`](file:///D:/Documents/GitHub/knowledge-router/tasks/lessons.md)
 
+## 0.3.1 Forest 收录 / 整理 / 内化引擎升级（2026-12-03：PM 主导，Subagent 并行落地）
+
+### Wave 1：并行构建（零文件重叠）
+- [x] W1-A（资产与协议层）：新建 `assets/forest/{voice_calibration,intake_blueprint_template,style_qa_checklist}.md`；重构 `SKILL.md` 将 Forest 收录升为一级主入口；去私有化并统一 `references/forest_protocol.md` 口径；更新 `references/routing_protocol.md`（Forest 优先）与 `references/safety_contract.md`（`_MOC.md` 同步白名单）
+- [x] W1-B（内核与安全写层）：升级 `scripts/forest_parser.py`（`orphaned_parent_prose` / `skipped_heading_level` / `wall_of_text` / `bullet_dump` 校验 + `build_insert_leaf` + `build_batch_append_leaves`）；修复 `scripts/capture_broker.py`（`_MOC.md` 受控替换白名单 + 瞬时开文件失败不锁死 `idempotency_key`）；增强 `scripts/secure_io.py` 新建文件重试；让 `scripts/route_engine.py` 感知 Forest 并避免写裸笔记；补齐单元测试（86 passed）
+- [x] W1-C（收录引擎新模块）：新建 `scripts/forest_intake.py` 与 `tests/test_forest_intake.py`（多格式抽提与 GB18030/PDF/Office/HTML 兼容、长文档自动切块、复杂 PDF 的 MinerU 交接提示、路由与重叠推荐 `suggest`、外置 SQLite 溯源去重台账 `ingest_ledger`、`<Tree>/_资料/` 安全附件归档 `attach`；12 passed, ruff clean）
+
+### Wave 2：服务与 CLI 集成（Phase 2）
+- [x] W2-D（服务与 CLI 接线）：集成至 `scripts/forest_service.py` 与 `scripts/forest_commands.py`（新增 `kr forest ingest / suggest / attach / ledger / moc sync / add-leaves`、`add-leaf --under/--after`、升级 `forest check`）；编写端到端 CLI 测试 `tests/test_forest_cli_upgrade.py`（44 passed, ruff clean）
+
+### Wave 3：复利闭环升级（Phase 3）
+- [x] W3-A（多源综合与保真验收资产）：新建 `assets/forest/multi_source_synthesis_sop.md`（多材料聚类与冲突表达规范）与 `assets/forest/lossless_audit_rubric.md`（独立只读事实保真 Diff 验收标尺）（零泄漏、16 条链接全部有效）
+- [x] W3-B（多源入林与全库翻新体检引擎）：扩展 `kr forest ingest` 支持多文件/目录输入及跨源聚类预处理；新增 `kr forest audit [--tree] [--json]`（跨枝近似重复叶子检测、单枝可读性/结构/薄枝评分、优先翻新队列）；更新协议与 CLI 测试（51 passed, ruff clean）
+
+### Wave 4：PM 全面验收、效果检查与发布
+- [x] W4-1：独立 QA Subagent 审查全量 Diff（首轮精准发现 4 个 Blocker + 6 个加固项 → W4-Fix 一次性修复并补齐防回归单测 → 复核签发最终 `APPROVED`，5 项门禁全过）
+- [x] W4-2：运行 `compileall` + `ruff` + 全仓库 `pytest` 全量回归（**625 passed / 0 failed**，较 0.3.0 基线净增 43 项用例，零回归）
+- [x] W4-3：对真实库 `zhihaol` 执行纯只读效果验收（`forest check` / `forest audit` / `forest ingest` / `forest suggest` / `forest moc sync --preview` / `forest assemble`），新校验成功检出旧版遗漏的 4 处 `orphaned_parent_prose` 与 41 处 `wall_of_text`/`bullet_dump`
+- [x] W4-4：端到端沙盒演练（隔离 `tmp_path` 跑通 UTF-8 MD + GB18030 TXT + HTML 多源入林→`_资料/`归档与去重→建枝/定向插叶/批量落叶→`check`→`moc sync` 幂等→`ledger` 去重识别→`audit` 满分 A→`assemble` 拼装闭环，100% 通过）
+- [x] W4-5：构建、校验并激活新本地冻结运行版（`0.3.0-4f6dcc48b3bbebbbaecb`，指纹 `4f6dcc48b3bbebbbaecbeaa6d1c8b057c9ead10665a077de1928e772cac8ee4b`），并通过全局 `kr --runtime-info` 与 `kr forest audit` 实测验证
+
+#### Review（PM 验收总结 · 2026-12-04）
+- **核心改进达成**：`knowledge-router` 完成了从“读端取证工具”到“任意资料 → 结构化 Forest 收录/整理/内化闭环引擎”的升级（Phase 1 + 2 + 3 全部落地），在保持零第三方强依赖与 fail-closed 安全契约的前提下，补齐了多格式/长文档/多源批量抽提（`ingest`）、路由与重叠推荐（`suggest`）、外置无侵入溯源去重台账（`ledger`）、`_资料/` 安全归档（`attach`）、中段插叶与单次事务批量落叶（`add-leaf --under/--after`、`add-leaves`）、非破坏性目录同步（`moc sync`）、可读性与结构防线（`check`）以及全库评分与翻新队列（`audit`）。
+- **真实库效果对比**：此前旧版 `kr forest check` 在 `zhihaol`（5 树 / 40 枝 / 247 叶）上报告 `0 warning / 0 info`；升级后首次实测即精准识别出 **4 处父标题正文静默丢失风险**（`AI与组织变革` 3 处、`AI产业权力与技术治理` 1 处 190 字正文）及 **41 处早期迁移枝干的文字墙/清单体堆砌**，全库均分 `89.7`（`A=31, B=4, C=3, D=2`）；而按新专栏风写作的 `LLM Agent` 枝干获得满分 A，且 `forest suggest --file` 将原稿精准命中第一大树、第一枝干及全部 5 片重叠树叶。
+- **独立 QA 价值**：独立 Staff QA 审查拦截了 2 处 Windows NTFS 特有安全边界隐患（`EXCLUDED_TREE_DIRS` 大小写绕过、`validate_relative_path` 反斜杠绕过）、CLI 参数/提示词不一致与批量落叶父正文保护漏洞，均已彻底闭环并写入回归测试。
+
+---
+
 ## 0.3.0 工程收口（2026-11-29：批量迁移提速 + 路线图收敛 + 基线提交）
 - [x] C.1 `kr forest add-branch --body <text|@file|->` 支持单事务整章创建（含前导 YAML 防护、解析与时长体检汇总元数据及单元测试）
 - [x] C.2 收敛权威文档：更新 [`docs/development-plan.zh.md`](file:///D:/Documents/GitHub/knowledge-router/docs/development-plan.zh.md)（确立 Forest 为 P0 主线、合流 Batch C、冻结 `KR-N4`/`KR-N5`）、[`references/safety_contract.md`](file:///D:/Documents/GitHub/knowledge-router/references/safety_contract.md)（追认 `type: branch` 作用域契约）、[`TASKS.md`](file:///D:/Documents/GitHub/knowledge-router/TASKS.md)、[`README.md`](file:///D:/Documents/GitHub/knowledge-router/README.md)
