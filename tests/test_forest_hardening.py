@@ -647,3 +647,74 @@ def test_format_scan_report_human_readable_sizes_and_lazy_imports():
         check=False,
     )
     assert probe.returncode == 0, probe.stderr
+
+
+
+def test_round3_frontmatter_mid_token_apostrophe_and_header_peek_split():
+    """M1 + M2: mid-token apostrophes in YAML & 2 KiB peek splitting a `----` line."""
+    fm = (
+        "---\n"
+        "type: branch\n"
+        "title: Don't panic # trailing comment\n"
+        'tags: [O\'Reilly, AI, "a, b"]\n'
+        "---\n"
+        "## H\n"
+        "Body\n"
+    )
+    meta, _ = forest_parser.parse_frontmatter(fm)
+    assert meta["title"] == "Don't panic"
+    assert meta["tags"] == ["O'Reilly", "AI", "a, b"]
+
+    prefix = '---\nsummary: "'
+    suffix = '"\n----\ntype: branch\n---\n## H\nBody\n'
+    pad_len = 2048 - len(prefix) - len('"\n---')
+    doc = (prefix + ("a" * pad_len) + suffix).encode("utf-8")
+    assert forest_parser.is_forest_branch(doc) is True
+    assert forest_parser._header_peek_may_be_branch(doc[:2048]) is True
+
+
+def test_round3_whitespace_title_fallback_and_secure_parent_unguarded_fail_closed(tmp_path: Path):
+    """P2 + P3: whitespace-only title falls back to stem; SecureParent refuses unentered open/create."""
+    raw = forest_parser.render_new_branch("MyBranch", title="   \t\n  ")
+    meta, _ = forest_parser.parse_frontmatter(raw.decode("utf-8"))
+    assert meta["title"] == "MyBranch"
+    assert "# MyBranch" in raw.decode("utf-8")
+
+    (tmp_path / "note.md").write_text("hi", encoding="utf-8")
+    guard = SecureParent(tmp_path, "note.md")
+    with pytest.raises(RuntimeError, match="must be entered"):
+        guard.open_existing(writable=False)
+    with pytest.raises(RuntimeError, match="must be entered"):
+        guard.create_new(name="other.md")
+
+
+def test_round3_cli_forest_search_displays_hit_centered_excerpt(tmp_path: Path, capsys):
+    """P1: CLI human output prefers hit-centered excerpt over raw body prefix."""
+    import knowledge_router
+
+    state_root = tmp_path / "state"
+    vault = tmp_path / "vault"
+    (vault / ".obsidian").mkdir(parents=True)
+    (vault / "200_Area").mkdir(parents=True)
+
+    registry = VaultRegistry(state_root)
+    config = registry.attach(vault, name="cliexcerpt", write_policy="append-create")
+    init_tree(registry, config, "Tech")
+    add_branch(registry, config, "Tech", "DeepNote")
+    long_body = ("前面的通用背景介绍内容不断延伸。" * 25) + " 这里出现 FAR_OFF_NEEDLE_99 关键结论。"
+    add_leaf(registry, config, "Tech", "DeepNote", heading="长叶", body=long_body)
+
+    rc = knowledge_router.main(
+        [
+            "--state-root",
+            str(state_root),
+            "forest",
+            "search",
+            "FAR_OFF_NEEDLE_99",
+            "--vault",
+            "cliexcerpt",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "FAR_OFF_NEEDLE_99" in out

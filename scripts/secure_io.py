@@ -273,7 +273,11 @@ def _windows_open_raw(
                 and not allow_hardlinks
                 and time.monotonic() < deadline
             ):
-                info = _windows_information(handle)
+                try:
+                    info = _windows_information(handle)
+                except Exception:
+                    _close_handle(handle)
+                    raise
                 if info.number_of_links > 1:
                     _close_handle(handle)
                     time.sleep(0.05)
@@ -414,6 +418,8 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         allow_hardlinks: bool = False,
         retry_seconds: float | None = None,
     ) -> int:
+        if not self._handles and not self._fds:
+            raise RuntimeError("SecureParent must be entered before opening files")
         if writable and allow_hardlinks:
             raise ValueError("Hardlink permission is restricted to read-only source handles")
         target_name = name or self.relative.name
@@ -468,6 +474,8 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         name: str | None = None,
         retry_seconds: float | None = None,
     ) -> int:
+        if not self._handles and not self._fds:
+            raise RuntimeError("SecureParent must be entered before creating files")
         target_name = name or self.relative.name
         _validate_sibling_name(target_name)
         target_path = self.parent / target_name

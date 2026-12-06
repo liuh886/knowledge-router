@@ -45,7 +45,7 @@ Commands accept `--vault NAME`; write commands support `--preview` and `--idempo
 | Refactor | `forest replace-leaf` / `forest split-leaf` | Update or split leaves inside verified `type: branch` notes |
 | Verify | `forest check` / `forest audit` | Structure check; grade branches `A–D`, detect voice/near-duplicates |
 | Close | `forest moc sync` / `forest ledger list\|record` | Sync `_Forest_MOC.md` + `<Tree>/_MOC.md`; record external provenance |
-| Retrieve | `forest search "<q>" [--band]` / `forest assemble --leaf ...` | Search leaves or assemble ephemeral stdout bundle (zero writes) |
+| Retrieve | `forest trees\|branches\|leaves` / `forest search "<q>"` / `forest assemble --leaf ...` | Browse trees/branches/leaves, search, or assemble ephemeral stdout bundle |
 
 ## 2. Shared Evidence Query & Local Literature Research
 

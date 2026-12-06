@@ -338,12 +338,9 @@ def _build_search_excerpt(
     if hit_pos == -1:
         return compact[: max(1, max_chars - 1)].rstrip() + "…"
 
-    half_before = max(0, (max_chars - hit_len) // 2)
-    start = max(0, hit_pos - half_before)
-    end = start + max_chars
-    if end > len(compact):
-        end = len(compact)
-        start = max(0, end - max_chars)
+    lead_before = min(60, max(0, (max_chars - hit_len) // 3))
+    start = max(0, hit_pos - lead_before)
+    end = min(len(compact), start + max_chars)
 
     has_prefix = start > 0
     has_suffix = end < len(compact)

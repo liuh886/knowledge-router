@@ -479,7 +479,7 @@ def run_forest_command(
                 lines.append(
                     f"[{item['score']}] [{item['size_band']}:{item['duration_sec']}s] {item['leaf_id']}"
                 )
-                preview = _snippet_preview(str(item.get("body") or item.get("excerpt") or ""))
+                preview = _snippet_preview(str(item.get("excerpt") or item.get("body") or ""))
                 if preview:
                     lines.append(f"  {preview}")
             msg = "\n".join(lines)

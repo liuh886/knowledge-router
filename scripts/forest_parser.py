@@ -174,7 +174,7 @@ def _strip_unquoted_comment(value: str) -> str:
                     continue
                 in_quote = None
         else:
-            if ch in ('"', "'"):
+            if ch in ('"', "'") and (idx == 0 or value[idx - 1].isspace() or value[idx - 1] in "[,"):
                 in_quote = ch
             elif ch == "#" and (idx == 0 or value[idx - 1].isspace()):
                 return value[:idx].rstrip()
@@ -224,7 +224,7 @@ def _parse_inline_yaml_list(inner: str) -> list[str]:
                     continue
                 in_quote = None
         else:
-            if ch in ('"', "'"):
+            if ch in ('"', "'") and not "".join(buf).strip():
                 in_quote = ch
                 buf.append(ch)
             elif ch == ",":
@@ -321,7 +321,9 @@ def _header_peek_may_be_branch(head: bytes) -> bool:
         return False
     text = body.decode("utf-8", errors="ignore")
     lines = text.splitlines()
-    if not any(line.strip() == "---" for line in lines[1:]):
+    truncated_tail = len(head) >= _BRANCH_HEADER_PEEK_BYTES and not body.endswith((b"\n", b"\r"))
+    complete_lines = lines[1:-1] if truncated_tail else lines[1:]
+    if not any(line.strip() == "---" for line in complete_lines):
         return len(head) >= _BRANCH_HEADER_PEEK_BYTES
     meta, _ = parse_frontmatter(text)
     return str(meta.get("type", "")).strip() == BRANCH_MARKER_TYPE
@@ -1034,7 +1036,8 @@ def render_new_branch(
 ) -> bytes:
     """Render a new Branch `.md` file with `type: branch` frontmatter and optional sections."""
     stem = validate_branch_name(branch_stem)
-    display_title = (title or stem).replace("\r", " ").replace("\n", " ").strip()
+    cleaned_title = (title or "").replace("\r", " ").replace("\n", " ").strip()
+    display_title = cleaned_title or stem
     lines = [
         "---",
         f"type: {BRANCH_MARKER_TYPE}",
