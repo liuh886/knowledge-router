@@ -21,21 +21,37 @@ def _bounded(result, budget):
         return result
     if type(budget) is not int or budget < 128:
         raise ValueError('Query budget must be at least 128 estimated tokens')
+    all_results = list(result['results'])
+    total = len(all_results)
     result.update({'budget_tokens': budget, 'estimated_tokens': 0, 'results_omitted_by_budget': 0,
                    'budget_basis': 'complete JSON including newline; CJK=1, others=1/4; not a tokenizer'})
-    while True:
-        result['returned_count'] = len(result['results'])
+
+    def _measure(count: int) -> int:
+        result['results'] = all_results[:count]
+        result['returned_count'] = count
+        result['results_omitted_by_budget'] = total - count
+        result['estimated_tokens'] = 0
+        cost = 0
         for _ in range(8):
             cost = estimate_tokens(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
             if cost == result['estimated_tokens']:
                 break
             result['estimated_tokens'] = cost
-        if cost <= budget:
-            return result
-        if not result['results']:
-            raise ValueError('Budget cannot fit query metadata; increase --budget-tokens')
-        result['results'].pop()
-        result['results_omitted_by_budget'] += 1
+        return cost
+
+    if _measure(total) <= budget:
+        return result
+    if total == 0 or _measure(0) > budget:
+        raise ValueError('Budget cannot fit query metadata; increase --budget-tokens')
+    lo, hi = 0, total
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if _measure(mid) <= budget:
+            lo = mid
+        else:
+            hi = mid
+    _measure(lo)
+    return result
 
 
 def query_evidence(registry, text, *, vault=None, context=None, forest=False, tree=None,

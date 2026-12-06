@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from datetime import UTC, datetime
@@ -36,10 +37,12 @@ def local_path(value: str | Path, *, exists: bool = True) -> Path:
     if not path.is_absolute() or '..' in path.parts or ':' in raw[2:]:
         raise ValueError('Use an explicit absolute local path without traversal/ADS')
     for part in reversed([path, *path.parents]):
-        if part.exists() or part.is_symlink():
-            info = part.lstat()
-            if part.is_symlink() or is_reparse(info):
-                raise ValueError(f'Linked/reparse research paths are refused: {part}')
+        try:
+            info = os.lstat(part)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or is_reparse(info):
+            raise ValueError(f'Linked/reparse research paths are refused: {part}')
     return path.resolve(strict=exists)
 
 
@@ -277,7 +280,16 @@ def _mirror_documents_locked(explicit, directory, *, limit, force, officecli, oc
             for base, dirs, names in os.walk(source, followlinks=False):
                 for name in list(dirs):
                     child = Path(base) / name
-                    if name.startswith('.') or child.is_symlink() or is_reparse(child.lstat()):
+                    if name.startswith('.'):
+                        dirs.remove(name)
+                        exclusions.append(str(child))
+                        continue
+                    try:
+                        info = os.lstat(child)
+                    except FileNotFoundError:
+                        dirs.remove(name)
+                        continue
+                    if stat.S_ISLNK(info.st_mode) or is_reparse(info):
                         dirs.remove(name)
                         exclusions.append(str(child))
                 for name in names:
@@ -345,10 +357,19 @@ def _mirror_documents_locked(explicit, directory, *, limit, force, officecli, oc
         if not Path(record['source_path']).exists():
             record['active'] = False
     manifest['updated_at'] = datetime.now(UTC).isoformat()
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False, suffix='.tmp') as temporary:
-        temporary.write(json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8'))
-        temporary_path = Path(temporary.name)
-    os.replace(temporary_path, manifest_path)
+    payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False, suffix='.tmp') as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(payload)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_path, manifest_path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
     from research_index import _sync_index_locked
     try:
         index_result = _sync_index_locked(directory)

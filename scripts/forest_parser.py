@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+import stat
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-from secure_io import is_link_or_reparse, secure_read_source_bytes
+from secure_io import SecureParent, is_link_or_reparse, is_reparse
 from text_document import TextDocument
 
 FOREST_ROOT_DIR = "200_Area"
@@ -29,6 +31,7 @@ WALL_OF_TEXT_MAX_UNITS = 260
 BULLET_DUMP_MIN_LIST_LINES = 5
 BULLET_DUMP_MIN_RATIO = 0.65
 BULLET_DUMP_MIN_BOLD_LEADINS = 3
+_BRANCH_HEADER_PEEK_BYTES = 2048
 
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^(#{2,6})[ \t]+(.+?)\s*$")
@@ -42,7 +45,36 @@ _HR_LINE_RE = re.compile(r"^[ \t]*(?:[-*_][ \t]*){3,}$")
 _IMAGE_OR_LINK_TOKEN_RE = re.compile(
     r"!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]*\)|https?://\S+"
 )
+_LINK_ONLY_PUNCT_RE = re.compile(r"[\s,;|/·•\-–—()\[\]]+")
+_LEAF_OCCURRENCE_RE = re.compile(r"(.+)~([2-9]\d*)")
+_NEWLINE_BYTE_RE = re.compile(rb"\r\n|\r|\n")
+
+_SPEECH_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", flags=re.DOTALL)
+_SPEECH_EMBED_WIKILINK_RE = re.compile(r"!\[\[[^\]]*\]\]")
+_SPEECH_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_SPEECH_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_SPEECH_WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
+_SPEECH_URL_RE = re.compile(r"https?://\S+")
+_SPEECH_FENCE_LINE_RE = re.compile(r"(?m)^[ \t]{0,3}(?:`{3,}|~{3,})[^\r\n]*$")
+_SPEECH_HEADING_PREFIX_RE = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+")
+_SPEECH_BLOCKQUOTE_PREFIX_RE = re.compile(r"(?m)^[ \t]*>[ \t]?")
+_SPEECH_LIST_PREFIX_RE = re.compile(
+    r"(?m)^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?",
+)
+_SPEECH_EMPHASIS_RE = re.compile(r"[*_~]")
+_SPEECH_WHITESPACE_RE = re.compile(r"\s+")
+
 _INVALID_NAME_CHARS = set('<>:"/\\|?*')
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
 
 EN_STOPWORDS = frozenset(
     {
@@ -98,13 +130,115 @@ def speaking_rate_basis(
     )
 
 
+def update_fence_state(
+    line: str, fence_state: tuple[str, int] | None
+) -> tuple[tuple[str, int] | None, bool]:
+    """Track CommonMark §4.5 fenced code blocks by `(fence_char, fence_len)`.
+
+    Returns `(new_fence_state, is_fence_delimiter_line)`.
+    """
+    fence_match = _FENCE_RE.match(line)
+    if not fence_match:
+        return fence_state, False
+    marker = fence_match.group(1)
+    rest = line[fence_match.end() :]
+    if fence_state is None:
+        if marker[0] == "`" and "`" in rest:
+            return None, False
+        return (marker[0], len(marker)), True
+    fence_char, fence_len = fence_state
+    if marker[0] == fence_char and len(marker) >= fence_len and not rest.strip():
+        return None, True
+    return fence_state, False
+
+
+def _strip_unquoted_comment(value: str) -> str:
+    """Strip a YAML `# ...` comment outside single/double-quoted strings."""
+    in_quote: str | None = None
+    escaped = False
+    length = len(value)
+    idx = 0
+    while idx < length:
+        ch = value[idx]
+        if in_quote == '"':
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = None
+        elif in_quote == "'":
+            if ch == "'":
+                if idx + 1 < length and value[idx + 1] == "'":
+                    idx += 2
+                    continue
+                in_quote = None
+        else:
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == "#" and (idx == 0 or value[idx - 1].isspace()):
+                return value[:idx].rstrip()
+        idx += 1
+    return value.rstrip()
+
+
 def _strip_quotes(value: str) -> str:
     value = value.strip()
-    if len(value) >= 2 and (
-        (value[0] == '"' and value[-1] == '"') or (value[0] == "'" and value[-1] == "'")
-    ):
-        return value[1:-1]
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        try:
+            decoded = json.loads(value)
+            if isinstance(decoded, str):
+                return decoded
+        except ValueError:
+            pass
+        return value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+        return value[1:-1].replace("''", "'")
     return value
+
+
+def _parse_inline_yaml_list(inner: str) -> list[str]:
+    """Parse a YAML flow sequence `[...]` honoring single/double-quoted commas and escapes."""
+    items: list[str] = []
+    buf: list[str] = []
+    in_quote: str | None = None
+    escaped = False
+    length = len(inner)
+    idx = 0
+    while idx < length:
+        ch = inner[idx]
+        if in_quote == '"':
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = None
+        elif in_quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                if idx + 1 < length and inner[idx + 1] == "'":
+                    buf.append(inner[idx + 1])
+                    idx += 2
+                    continue
+                in_quote = None
+        else:
+            if ch in ('"', "'"):
+                in_quote = ch
+                buf.append(ch)
+            elif ch == ",":
+                token = "".join(buf).strip()
+                if token:
+                    items.append(_strip_quotes(token))
+                buf.clear()
+            else:
+                buf.append(ch)
+        idx += 1
+    tail = "".join(buf).strip()
+    if tail:
+        items.append(_strip_quotes(tail))
+    return items
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, Any], int]:
@@ -127,7 +261,8 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], int]:
         if not stripped or stripped.startswith("#"):
             continue
         if stripped.startswith("- ") and current_list_key is not None:
-            meta.setdefault(current_list_key, []).append(_strip_quotes(stripped[2:]))
+            item_val = _strip_unquoted_comment(stripped[2:].strip())
+            meta.setdefault(current_list_key, []).append(_strip_quotes(item_val))
             continue
         current_list_key = None
         if ":" not in raw_line:
@@ -136,52 +271,103 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], int]:
         key = key.strip()
         if not key:
             continue
-        val = raw_val.strip()
+        val = _strip_unquoted_comment(raw_val.strip())
         if not val:
             meta[key] = []
             current_list_key = key
         elif val.startswith("[") and val.endswith("]"):
-            inner = val[1:-1].strip()
-            items = [_strip_quotes(part) for part in inner.split(",") if part.strip()]
-            meta[key] = items
+            meta[key] = _parse_inline_yaml_list(val[1:-1].strip())
         else:
             meta[key] = _strip_quotes(val)
     return meta, end_idx + 1
 
 
+def _decode_branch_bytes(raw: bytes) -> tuple[str, str]:
+    """Single-pass UTF-8 decode and newline-style detection matching TextDocument."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raise UnicodeError("UTF-16 notes require explicit conversion before mutation")
+    text = raw.decode("utf-8-sig")
+    crlf = raw.count(b"\r\n")
+    lf = raw.count(b"\n") - crlf
+    cr = raw.count(b"\r") - crlf
+    maximum = max(crlf, lf, cr)
+    if not maximum:
+        return text, "\n"
+    winners = {
+        key for key, count in (("\r\n", crlf), ("\n", lf), ("\r", cr)) if count == maximum
+    }
+    first = _NEWLINE_BYTE_RE.search(raw)
+    preferred = first.group().decode("ascii") if first else "\n"
+    newline = preferred if preferred in winners else sorted(winners)[0]
+    return text, newline
+
+
+def _header_peek_may_be_branch(head: bytes) -> bool:
+    """Fast 2 KiB frontmatter pre-filter; fail-open on >2 KiB frontmatter to avoid false negatives."""
+    if not head or head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return False
+    body = head[3:] if head.startswith(b"\xef\xbb\xbf") else head
+    first_nl = body.find(b"\n")
+    first_cr = body.find(b"\r")
+    if first_nl == -1 and first_cr == -1:
+        first_line = body
+    elif first_nl == -1:
+        first_line = body[:first_cr]
+    elif first_cr == -1:
+        first_line = body[:first_nl]
+    else:
+        first_line = body[: min(first_nl, first_cr)]
+    if first_line.strip() != b"---":
+        return False
+    text = body.decode("utf-8", errors="ignore")
+    lines = text.splitlines()
+    if not any(line.strip() == "---" for line in lines[1:]):
+        return len(head) >= _BRANCH_HEADER_PEEK_BYTES
+    meta, _ = parse_frontmatter(text)
+    return str(meta.get("type", "")).strip() == BRANCH_MARKER_TYPE
+
+
 def is_forest_branch(raw: bytes) -> bool:
     """Fail-closed check that a Markdown note declares `type: branch` in YAML frontmatter."""
     try:
-        text = TextDocument(raw).text
+        text, _ = _decode_branch_bytes(raw)
     except (UnicodeError, ValueError):
         return False
     meta, _ = parse_frontmatter(text)
     return str(meta.get("type", "")).strip() == BRANCH_MARKER_TYPE
 
 
+def _replace_speech_wikilink(match: re.Match[str]) -> str:
+    inner = match.group(1)
+    if "|" in inner:
+        return inner.split("|", 1)[1]
+    target = inner.split("#", 1)[0]
+    return target.rsplit("/", 1)[-1]
+
+
 def strip_markdown_for_speech(text: str) -> str:
     """Strip Markdown/Obsidian syntax while retaining spoken words and link labels."""
-    cleaned = re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL)
-    cleaned = re.sub(r"!\[\[[^\]]*\]\]", " ", cleaned)
-    cleaned = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", cleaned)
-    cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
-
-    def _replace_wikilink(match: re.Match[str]) -> str:
-        inner = match.group(1)
-        if "|" in inner:
-            return inner.split("|", 1)[1]
-        target = inner.split("#", 1)[0]
-        return target.rsplit("/", 1)[-1]
-
-    cleaned = re.sub(r"\[\[([^\]]+)\]\]", _replace_wikilink, cleaned)
-    cleaned = re.sub(r"https?://\S+", " ", cleaned)
-    cleaned = re.sub(r"(?m)^[ \t]{0,3}(?:```|~~~)[^\r\n]*$", " ", cleaned)
-    cleaned = cleaned.replace("`", "")
-    cleaned = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+", "", cleaned)
-    cleaned = re.sub(r"(?m)^[ \t]*>[ \t]?", "", cleaned)
-    cleaned = re.sub(r"(?m)^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?", "", cleaned)
-    cleaned = re.sub(r"[*_~]", "", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = text
+    if "<!--" in cleaned:
+        cleaned = _SPEECH_HTML_COMMENT_RE.sub(" ", cleaned)
+    if "[[" in cleaned:
+        cleaned = _SPEECH_EMBED_WIKILINK_RE.sub(" ", cleaned)
+    if "](" in cleaned:
+        cleaned = _SPEECH_MD_IMAGE_RE.sub(" ", cleaned)
+        cleaned = _SPEECH_MD_LINK_RE.sub(r"\1", cleaned)
+    if "[[" in cleaned:
+        cleaned = _SPEECH_WIKILINK_RE.sub(_replace_speech_wikilink, cleaned)
+    if "http" in cleaned:
+        cleaned = _SPEECH_URL_RE.sub(" ", cleaned)
+    if "`" in cleaned or "~" in cleaned:
+        cleaned = _SPEECH_FENCE_LINE_RE.sub(" ", cleaned)
+        if "`" in cleaned:
+            cleaned = cleaned.replace("`", "")
+    cleaned = _SPEECH_HEADING_PREFIX_RE.sub("", cleaned)
+    cleaned = _SPEECH_BLOCKQUOTE_PREFIX_RE.sub("", cleaned)
+    cleaned = _SPEECH_LIST_PREFIX_RE.sub("", cleaned)
+    cleaned = _SPEECH_EMPHASIS_RE.sub("", cleaned)
+    return _SPEECH_WHITESPACE_RE.sub(" ", cleaned).strip()
 
 
 def _count_spoken_units(text: str) -> tuple[int, int]:
@@ -299,23 +485,20 @@ class ParsedBranch:
 
 def _scan_headings(
     text: str,
+    *,
+    meta: dict[str, Any] | None = None,
+    body_start_idx: int | None = None,
 ) -> tuple[dict[str, Any], int, list[str], list[tuple[int, int, str]]]:
     """Scan frontmatter and Markdown `##`..`######` headings outside fenced code blocks."""
-    meta, body_start_idx = parse_frontmatter(text)
+    if meta is None or body_start_idx is None:
+        meta, body_start_idx = parse_frontmatter(text)
     lines = text.splitlines()
     headings: list[tuple[int, int, str]] = []
-    in_fence: str | None = None
+    fence_state: tuple[str, int] | None = None
     for idx in range(body_start_idx, len(lines)):
         line = lines[idx]
-        fence_match = _FENCE_RE.match(line)
-        if fence_match:
-            marker = fence_match.group(1)
-            if in_fence is None:
-                in_fence = marker[0]
-            elif marker[0] == in_fence:
-                in_fence = None
-            continue
-        if in_fence is not None:
+        fence_state, is_fence = update_fence_state(line, fence_state)
+        if is_fence or fence_state is not None:
             continue
         heading_match = _HEADING_RE.match(line)
         if heading_match:
@@ -328,13 +511,13 @@ def _is_image_or_link_only_line(stripped: str) -> bool:
     if not stripped:
         return False
     remainder = _IMAGE_OR_LINK_TOKEN_RE.sub("", stripped)
-    return not re.sub(r"[\s,;|/·•\-–—()\[\]]+", "", remainder)
+    return not _LINK_ONLY_PUNCT_RE.sub("", remainder)
 
 
 def _max_prose_paragraph_units(body: str) -> int:
     """Compute max CJK-equivalent spoken units (cjk + en * 2) of any prose paragraph."""
     max_units = 0
-    in_fence: str | None = None
+    fence_state: tuple[str, int] | None = None
     buf: list[str] = []
 
     def _flush() -> None:
@@ -349,16 +532,11 @@ def _max_prose_paragraph_units(body: str) -> int:
             max_units = units
 
     for line in body.splitlines():
-        fence_match = _FENCE_RE.match(line)
-        if fence_match:
+        fence_state, is_fence = update_fence_state(line, fence_state)
+        if is_fence:
             _flush()
-            marker = fence_match.group(1)
-            if in_fence is None:
-                in_fence = marker[0]
-            elif marker[0] == in_fence:
-                in_fence = None
             continue
-        if in_fence is not None:
+        if fence_state is not None:
             continue
         stripped = line.strip()
         if not stripped:
@@ -384,21 +562,14 @@ def _max_prose_paragraph_units(body: str) -> int:
 
 def _bullet_dump_stats(body: str) -> tuple[int, int, int]:
     """Return (list_line_count, non_empty_line_count, bold_leadin_list_lines) outside fences."""
-    in_fence: str | None = None
+    fence_state: tuple[str, int] | None = None
     non_empty = 0
     list_lines = 0
     bold_list_lines = 0
 
     for line in body.splitlines():
-        fence_match = _FENCE_RE.match(line)
-        if fence_match:
-            marker = fence_match.group(1)
-            if in_fence is None:
-                in_fence = marker[0]
-            elif marker[0] == in_fence:
-                in_fence = None
-            continue
-        if in_fence is not None:
+        fence_state, is_fence = update_fence_state(line, fence_state)
+        if is_fence or fence_state is not None:
             continue
         if not line.strip():
             continue
@@ -411,19 +582,24 @@ def _bullet_dump_stats(body: str) -> tuple[int, int, int]:
     return list_lines, non_empty, bold_list_lines
 
 
-def parse_branch(
+def _parse_branch_decoded(
     tree_name: str,
     branch_stem: str,
     relative_path: str,
     raw: bytes,
+    text: str,
+    newline: str,
     *,
+    meta: dict[str, Any] | None = None,
+    body_start_idx: int | None = None,
     cjk_cpm: int = DEFAULT_CJK_CPM,
     en_wpm: int = DEFAULT_EN_WPM,
     include_heading: bool = True,
 ) -> ParsedBranch:
-    """Parse one branch Markdown file into preamble and terminal heading leaves (`##`..`######`)."""
-    doc = TextDocument(raw)
-    meta, body_start_idx, lines, headings = _scan_headings(doc.text)
+    meta, body_start_idx, lines, headings = _scan_headings(
+        text, meta=meta, body_start_idx=body_start_idx
+    )
+    file_sha256 = hashlib.sha256(raw).hexdigest()
 
     preamble_end = headings[0][0] if headings else len(lines)
     preamble = "\n".join(lines[body_start_idx:preamble_end]).strip()
@@ -535,13 +711,71 @@ def parse_branch(
         tree=tree_name,
         branch=branch_stem,
         relative_path=relative_path,
-        file_sha256=doc.checksum,
-        newline=doc.newline,
+        file_sha256=file_sha256,
+        newline=newline,
         frontmatter=meta,
         preamble=preamble,
         leaves=tuple(leaves),
         orphaned_parent_prose=tuple(orphaned_parent_prose),
         headings=tuple((idx + 1, lvl, title) for idx, lvl, title in headings),
+    )
+
+
+def parse_branch(
+    tree_name: str,
+    branch_stem: str,
+    relative_path: str,
+    raw: bytes,
+    *,
+    cjk_cpm: int = DEFAULT_CJK_CPM,
+    en_wpm: int = DEFAULT_EN_WPM,
+    include_heading: bool = True,
+) -> ParsedBranch:
+    """Parse one branch Markdown file into preamble and terminal heading leaves (`##`..`######`)."""
+    text, newline = _decode_branch_bytes(raw)
+    return _parse_branch_decoded(
+        tree_name,
+        branch_stem,
+        relative_path,
+        raw,
+        text,
+        newline,
+        cjk_cpm=cjk_cpm,
+        en_wpm=en_wpm,
+        include_heading=include_heading,
+    )
+
+
+def _try_parse_branch_single_pass(
+    tree_name: str,
+    branch_stem: str,
+    relative_path: str,
+    raw: bytes,
+    *,
+    cjk_cpm: int = DEFAULT_CJK_CPM,
+    en_wpm: int = DEFAULT_EN_WPM,
+    include_heading: bool = True,
+) -> ParsedBranch | None:
+    """Decode once, verify `type: branch`, and parse in a single pass."""
+    try:
+        text, newline = _decode_branch_bytes(raw)
+    except (UnicodeError, ValueError):
+        return None
+    meta, body_start_idx = parse_frontmatter(text)
+    if str(meta.get("type", "")).strip() != BRANCH_MARKER_TYPE:
+        return None
+    return _parse_branch_decoded(
+        tree_name,
+        branch_stem,
+        relative_path,
+        raw,
+        text,
+        newline,
+        meta=meta,
+        body_start_idx=body_start_idx,
+        cjk_cpm=cjk_cpm,
+        en_wpm=en_wpm,
+        include_heading=include_heading,
     )
 
 
@@ -715,14 +949,21 @@ def lint_branch(parsed: ParsedBranch) -> list[dict[str, Any]]:
     return findings
 
 
+def _is_windows_reserved_name(name: str) -> bool:
+    stem = name.split(".", 1)[0].strip().upper()
+    return stem in _WINDOWS_RESERVED_NAMES
+
+
 def validate_tree_name(name: str) -> str:
     cleaned = name.strip()
     if (
         not cleaned
         or cleaned in {".", ".."}
         or cleaned.startswith((".", "_"))
+        or cleaned.endswith(".")
         or any(ch in _INVALID_NAME_CHARS for ch in cleaned)
         or any(ord(ch) < 32 for ch in cleaned)
+        or _is_windows_reserved_name(cleaned)
         or cleaned.casefold() in EXCLUDED_TREE_DIRS_FOLDED
     ):
         raise ValueError(f"Unsafe or reserved tree name: {name!r}")
@@ -737,8 +978,10 @@ def validate_branch_name(name: str) -> str:
         not cleaned
         or cleaned in {".", ".."}
         or cleaned.startswith((".", "_"))
+        or cleaned.endswith(".")
         or any(ch in _INVALID_NAME_CHARS for ch in cleaned)
         or any(ord(ch) < 32 for ch in cleaned)
+        or _is_windows_reserved_name(cleaned)
     ):
         raise ValueError(f"Unsafe or reserved branch name: {name!r}")
     return cleaned
@@ -770,10 +1013,15 @@ def parse_leaf_selector(selector: str) -> tuple[str, str, str, int | None]:
     branch = validate_branch_name(branch_part)
     if not heading_part.strip():
         raise ValueError("Leaf heading cannot be empty")
-    match = re.fullmatch(r"(.+)~([2-9]\d*)", heading_part)
+    match = _LEAF_OCCURRENCE_RE.fullmatch(heading_part)
     if match:
         return tree, branch, match.group(1), int(match.group(2))
     return tree, branch, heading_part, None
+
+
+def _yaml_quote(value: str) -> str:
+    cleaned = value.replace("\r", " ").replace("\n", " ").strip()
+    return json.dumps(cleaned, ensure_ascii=False)
 
 
 def render_new_branch(
@@ -790,11 +1038,13 @@ def render_new_branch(
     lines = [
         "---",
         f"type: {BRANCH_MARKER_TYPE}",
-        f'title: "{display_title.replace(chr(34), chr(92) + chr(34))}"',
+        f"title: {_yaml_quote(display_title)}",
         f"created: {date.today().isoformat()}",
     ]
     if tags:
-        clean_tags = ", ".join(f'"{t.strip()}"' for t in tags if t.strip())
+        clean_tags = ", ".join(
+            _yaml_quote(t) for t in tags if t.replace("\r", " ").replace("\n", " ").strip()
+        )
         if clean_tags:
             lines.append(f"tags: [{clean_tags}]")
     lines.extend(["---", "", f"# {display_title}", ""])
@@ -1069,6 +1319,7 @@ def iter_vault_branches(
     vault_root: Path,
     *,
     tree: str | None = None,
+    branch: str | None = None,
     cjk_cpm: int = DEFAULT_CJK_CPM,
     en_wpm: int = DEFAULT_EN_WPM,
     include_heading: bool = True,
@@ -1077,6 +1328,7 @@ def iter_vault_branches(
     """Yield parsed `type: branch` notes under `200_Area/<Tree>/*.md` in deterministic order."""
     if tree is not None:
         tree = validate_tree_name(tree)
+    branch_filter = validate_branch_name(branch) if branch is not None else None
 
     forest_dir = vault_root / FOREST_ROOT_DIR
     if not forest_dir.exists():
@@ -1086,53 +1338,110 @@ def iter_vault_branches(
     if not forest_dir.is_dir() or is_link_or_reparse(forest_dir):
         raise ValueError(f"Forest root must be a regular directory: {FOREST_ROOT_DIR}")
 
+    resolved_vault = vault_root.expanduser().resolve(strict=True)
+    tree_folded = tree.casefold() if tree is not None else None
+    branch_folded = branch_filter.casefold() if branch_filter is not None else None
+    case_insensitive_fs = os.name == "nt"
+
+    matched_tree_dir = False
     matched_any = False
     with os.scandir(forest_dir) as forest_entries:
         sorted_trees = sorted(forest_entries, key=lambda item: item.name.casefold())
     for entry in sorted_trees:
         if entry.name.startswith((".", "_")) or entry.name.casefold() in EXCLUDED_TREE_DIRS_FOLDED:
             continue
-        entry_path = forest_dir / entry.name
-        if is_link_or_reparse(entry_path) or not entry_path.is_dir():
+        if tree is not None:
+            if case_insensitive_fs:
+                if entry.name.casefold() != tree_folded:
+                    continue
+            elif entry.name != tree:
+                continue
+        try:
+            entry_info = entry.stat(follow_symlinks=False)
+        except OSError:
             continue
-        if tree is not None and entry.name != tree:
+        if (
+            stat.S_ISLNK(entry_info.st_mode)
+            or is_reparse(entry_info)
+            or not stat.S_ISDIR(entry_info.st_mode)
+        ):
+            continue
+        entry_path = forest_dir / entry.name
+        matched_tree_dir = True
+
+        with os.scandir(entry_path) as child_entries:
+            sorted_children = sorted(child_entries, key=lambda item: item.name.casefold())
+
+        md_children: list[str] = []
+        for child in sorted_children:
+            if child.name.startswith((".", "_")):
+                continue
+            if not child.name.casefold().endswith(".md"):
+                continue
+            if branch_filter is not None:
+                stem = child.name[:-3]
+                if case_insensitive_fs:
+                    if stem.casefold() != branch_folded:
+                        continue
+                elif stem != branch_filter:
+                    continue
+            try:
+                child_info = child.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if (
+                stat.S_ISLNK(child_info.st_mode)
+                or is_reparse(child_info)
+                or not stat.S_ISREG(child_info.st_mode)
+            ):
+                continue
+            md_children.append(child.name)
+
+        if not md_children:
             continue
 
         unmigrated = 0
         tree_has_branch = False
-        with os.scandir(entry_path) as child_entries:
-            sorted_children = sorted(child_entries, key=lambda item: item.name.casefold())
-        for child in sorted_children:
-            if child.name.startswith((".", "_")):
-                continue
-            child_path = entry_path / child.name
-            if is_link_or_reparse(child_path) or child_path.is_dir():
-                continue
-            if not child.name.casefold().endswith(".md"):
-                continue
+        with SecureParent(
+            resolved_vault,
+            f"{FOREST_ROOT_DIR}/{entry.name}/.forest-scan-anchor",
+            allow_hidden=True,
+        ) as tree_guard:
+            for child_name in md_children:
+                raw_note = tree_guard.peek_and_read_sibling(
+                    child_name,
+                    peek_bytes=_BRANCH_HEADER_PEEK_BYTES,
+                    predicate=_header_peek_may_be_branch,
+                    allow_hardlinks=True,
+                )
+                if raw_note is None:
+                    unmigrated += 1
+                    continue
 
-            rel = f"{FOREST_ROOT_DIR}/{entry.name}/{child.name}"
-            raw_note = secure_read_source_bytes(vault_root, rel)
-            if not is_forest_branch(raw_note):
-                unmigrated += 1
-                continue
+                rel = f"{FOREST_ROOT_DIR}/{entry.name}/{child_name}"
+                parsed = _try_parse_branch_single_pass(
+                    entry.name,
+                    child_name[:-3],
+                    rel,
+                    raw_note,
+                    cjk_cpm=cjk_cpm,
+                    en_wpm=en_wpm,
+                    include_heading=include_heading,
+                )
+                if parsed is None:
+                    unmigrated += 1
+                    continue
 
-            tree_has_branch = True
-            matched_any = True
-            yield parse_branch(
-                entry.name,
-                Path(child.name).stem,
-                rel,
-                raw_note,
-                cjk_cpm=cjk_cpm,
-                en_wpm=en_wpm,
-                include_heading=include_heading,
-            )
+                tree_has_branch = True
+                matched_any = True
+                yield parsed
 
-        if tree_has_branch and unmigrated_counts is not None:
+        if tree_has_branch and branch_filter is None and unmigrated_counts is not None:
             unmigrated_counts[entry.name] = unmigrated
 
-    if tree is not None and not matched_any:
+    if tree is not None and not matched_tree_dir:
+        raise FileNotFoundError(f"Forest tree not found: {tree}")
+    if tree is not None and branch_filter is None and not matched_any:
         raise FileNotFoundError(f"Forest tree not found (no `type: branch` notes): {tree}")
 
 

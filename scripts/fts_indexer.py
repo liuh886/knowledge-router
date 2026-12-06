@@ -15,14 +15,20 @@ import sqlite3
 import stat
 import uuid
 from contextlib import ExitStack, closing
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
-from secure_io import SecureParent, is_reparse, secure_read_source_bytes as secure_read_bytes
+from secure_io import (
+    SecureParent,
+    is_reparse,
+    secure_read_source_bytes as secure_read_bytes,
+    validate_relative_path,
+)
 from registry import atomic_json_write
+
+_SEPARATOR_TRANS = str.maketrans({"_": " ", "/": " ", "\\": " ", "-": " "})
 
 _SKIP_DIR_NAMES = frozenset(
     {
@@ -231,11 +237,19 @@ def scan_notes(vault_root: Path, *, scopes: Iterable[str] | None = None) -> Scan
         key=lambda p: (p.parent, p.name),
     )
     groups = [list(members) for _, members in itertools.groupby(paths, key=lambda p: p.parent)]
-    with ThreadPoolExecutor(max_workers=min(_SCAN_WORKERS, max(1, len(groups)))) as pool:
-        for result in pool.map(lambda siblings: _scan_group(vault_root, siblings), groups):
-            records.extend(result.records)
-            skipped_decode.extend(result.skipped_decode)
-            skipped_io.extend(result.skipped_io)
+    if len(groups) == 1:
+        result = _scan_group(vault_root, groups[0])
+        records.extend(result.records)
+        skipped_decode.extend(result.skipped_decode)
+        skipped_io.extend(result.skipped_io)
+    elif groups:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(_SCAN_WORKERS, len(groups))) as pool:
+            for result in pool.map(lambda siblings: _scan_group(vault_root, siblings), groups):
+                records.extend(result.records)
+                skipped_decode.extend(result.skipped_decode)
+                skipped_io.extend(result.skipped_io)
     records.sort(key=lambda record: Path(record.path))
     skipped_decode.sort(key=Path)
     skipped_io.sort(key=Path)
@@ -402,13 +416,17 @@ def _require_complete_scan(scan: ScanReport) -> None:
         )
 
 
-def _generation_from_pairs(pairs: Any) -> str:
+def _generation_from_pairs(pairs: Any, *, already_sorted: bool = False) -> str:
     # The schema version is part of the prefix, so a schema change yields a new generation
     # filename. Without that the content-addressed generation would match an existing index
     # and silently reuse it, keeping a stale layout alive forever.
     digest = hashlib.sha256(f"knowledge-router-index-schema-{_SCHEMA_VERSION}\0".encode())
-    normalized = sorted((str(path), str(checksum)) for path, checksum in pairs)
-    for path, checksum in normalized:
+    ordered = (
+        ((str(path), str(checksum)) for path, checksum in pairs)
+        if already_sorted
+        else sorted((str(path), str(checksum)) for path, checksum in pairs)
+    )
+    for path, checksum in ordered:
         digest.update(path.encode("utf-8"))
         digest.update(b"\0")
         digest.update(checksum.encode("ascii"))
@@ -432,7 +450,8 @@ def _verify_generation(
         notes = int(connection.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
         fts = int(connection.execute("SELECT COUNT(*) FROM notes_fts").fetchone()[0])
         database_generation = _generation_from_pairs(
-            connection.execute("SELECT path, checksum FROM notes ORDER BY path")
+            connection.execute("SELECT path, checksum FROM notes ORDER BY path"),
+            already_sorted=True,
         )
         if verify_projection:
             receipt = _projection_receipt(index_path, vault_root, vault_id, generation)
@@ -830,7 +849,8 @@ def _validate_index_binding(
     if _VALIDATED_INDEXES.get(cache_key) == signature:
         return metadata, actual_generation
     database_generation = _generation_from_pairs(
-        connection.execute("SELECT path, checksum FROM notes ORDER BY path")
+        connection.execute("SELECT path, checksum FROM notes ORDER BY path"),
+        already_sorted=True,
     )
     if database_generation != actual_generation:
         raise RuntimeError(f"Index content does not match its generation metadata: {index_path}")
@@ -1154,18 +1174,21 @@ def _excerpt_with_lines(content: str, terms: list[str], *, max_chars: int) -> tu
 
 def _qualifies(
     english: list[str], cjk: list[str], searchable: str, title_and_path: str
-) -> tuple[bool, tuple[int, float, int]]:
+) -> tuple[bool, tuple[int, int, float, int]]:
     matched_english = sum(item in searchable for item in english)
     matched_cjk = sum(item in searchable for item in cjk)
     english_required = max(1, math.ceil(len(english) * 0.6)) if english else 0
-    cjk_required = max(2, math.ceil(len(cjk) * 0.1)) if cjk else 0
+    cjk_required = min(len(cjk), max(2, math.ceil(len(cjk) * 0.1))) if cjk else 0
     title_matches = sum(item in title_and_path for item in (*english, *cjk))
-    acceptable = (bool(english) and matched_english >= english_required) or (
-        bool(cjk) and (matched_cjk >= cjk_required or (title_matches >= 1 and matched_cjk >= 2))
+    english_ok = bool(english) and matched_english >= english_required
+    cjk_ok = bool(cjk) and (
+        matched_cjk >= cjk_required or (title_matches >= 1 and matched_cjk >= min(2, len(cjk)))
     )
+    acceptable = english_ok or cjk_ok
+    both_scripts = 1 if (english_ok and cjk_ok) else 0
     total = matched_english + matched_cjk
     coverage = matched_english / max(1, len(english)) + matched_cjk / max(1, len(cjk))
-    return acceptable, (title_matches, coverage, total)
+    return acceptable, (both_scripts, title_matches, coverage, total)
 
 
 def search_index(
@@ -1196,22 +1219,15 @@ def search_index(
         if not terms:
             return []
         english, cjk = _search_terms(terms)
-        native_alpha = any(
-            item.casefold() not in _MESSAGE_STOPWORDS
-            for item in re.findall(r"[a-zA-Z][a-zA-Z_.-]{2,}", query)
-        )
-        cjk_lookup = (
-            cjk
-            if not english or (not native_alpha and any(char.isdigit() for char in query))
-            else []
-        )
+        cjk_lookup = cjk
         candidates: dict[str, sqlite3.Row] = {}
         scores: dict[str, float] = {}
         candidate_limit = max(40, limit * 10)
         english_rows = _english_rows(connection, english, limit=candidate_limit)
         for row in english_rows:
-            candidates[str(row["ulid"])] = row
-            scores[str(row["ulid"])] = float(row["lexical_score"])
+            ulid = str(row["ulid"])
+            candidates[ulid] = row
+            scores[ulid] = float(row["lexical_score"])
         if cjk_lookup:
             try:
                 bigram_candidates = _bigram_rows(connection, cjk_lookup, limit=max(50, limit * 10))
@@ -1220,22 +1236,22 @@ def search_index(
                     connection, cjk_lookup, limit=candidate_limit
                 )
             for row in bigram_candidates:
-                candidates[str(row["ulid"])] = row
-                scores[str(row["ulid"])] = min(
-                    scores.get(str(row["ulid"]), 0.0), float(row["lexical_score"])
-                )
+                ulid = str(row["ulid"])
+                candidates.setdefault(ulid, row)
+                scores[ulid] = min(scores.get(ulid, 0.0), float(row["lexical_score"]))
 
-        ranked: list[tuple[tuple[int, float, int, float], sqlite3.Row]] = []
+        ranked: list[tuple[tuple[int, int, float, int, float], sqlite3.Row]] = []
         for ulid, row in candidates.items():
             title = str(row["title"] or "")
             content = str(row["content"] or "")
             path = str(row["path"] or "")
-            searchable = re.sub(r"[_/\\-]+", " ", f"{title}\n{path}\n{content}").casefold()
+            title_and_path = f"{title}\n{path}".translate(_SEPARATOR_TRANS).casefold()
+            searchable = f"{title_and_path}\n{content.translate(_SEPARATOR_TRANS).casefold()}"
             acceptable, quality = _qualifies(
                 english,
                 cjk,
                 searchable,
-                re.sub(r"[_/\\-]+", " ", f"{title}\n{path}").casefold(),
+                title_and_path,
             )
             if acceptable:
                 ranked.append(((*quality, -scores.get(ulid, 0.0)), row))
@@ -1243,50 +1259,72 @@ def search_index(
 
         results: list[dict[str, Any]] = []
         resolved_root = vault_root.resolve() if vault_root else None
-        for quality, row in ranked[:limit]:
-            content = str(row["content"] or "")
-            excerpt, line_start, line_end = _excerpt_with_lines(
-                content, terms, max_chars=excerpt_chars
-            )
-            relative_path = str(row["path"])
-            stale = False
-            source_state = 'unverified'
-            if resolved_root is not None:
-                try:
-                    source_bytes = secure_read_bytes(resolved_root, relative_path)
-                    stale = hashlib.sha256(source_bytes).hexdigest() != str(row["checksum"])
-                    if not stale and source_bytes.decode('utf-8-sig') != content:
-                        raise RuntimeError('Index text disagrees with its verified source; rebuild the index')
-                    source_state = 'changed' if stale else 'current'
-                except FileNotFoundError:
-                    stale = True
-                    source_state = 'missing'
-                except (OSError, ValueError):
-                    stale = True
-                    source_state = 'unreadable'
-            results.append(
-                {
-                    "vault_id": vault_id,
-                    "title": str(row["title"]),
-                    "path": relative_path,
-                    "line_start": line_start,
-                    "line_end": line_end,
-                    "source_sha256": str(row["checksum"]),
-                    "index_generation": actual_generation,
-                    "stale": stale,
-                    "source_status": source_state,
-                    "excerpt": excerpt,
-                    "score": round(
-                        quality[0] * 1000 + quality[1] * 100 + quality[2] * 10 + quality[3],
-                        6,
-                    ),
-                }
-            )
-            from evidence_contract import text_evidence
-            results[-1]['evidence'] = text_evidence(
-                results[-1], resolved_root or Path(_metadata_values['vault_root']),
-                collection_id=_metadata_values['vault_id'],
-            )
+        from evidence_contract import text_evidence
+
+        evidence_root = resolved_root or Path(_metadata_values["vault_root"])
+        collection_id = _metadata_values["vault_id"]
+        with ExitStack() as parent_stack:
+            pinned_parents: dict[str, SecureParent] = {}
+            for quality, row in ranked[:limit]:
+                content = str(row["content"] or "")
+                excerpt, line_start, line_end = _excerpt_with_lines(
+                    content, terms, max_chars=excerpt_chars
+                )
+                relative_path = str(row["path"])
+                stale = False
+                source_state = "unverified"
+                if resolved_root is not None:
+                    try:
+                        parsed_rel = validate_relative_path(relative_path)
+                        parent_key = parsed_rel.parent.as_posix()
+                        parent_guard = pinned_parents.get(parent_key)
+                        if parent_guard is None:
+                            parent_guard = parent_stack.enter_context(
+                                SecureParent(resolved_root, relative_path)
+                            )
+                            pinned_parents[parent_key] = parent_guard
+                        source_bytes = parent_guard.read_bytes(
+                            name=parsed_rel.name, allow_hardlinks=True
+                        )
+                        stale = hashlib.sha256(source_bytes).hexdigest() != str(row["checksum"])
+                        if not stale and source_bytes.decode("utf-8-sig") != content:
+                            raise RuntimeError(
+                                "Index text disagrees with its verified source; rebuild the index"
+                            )
+                        source_state = "changed" if stale else "current"
+                    except FileNotFoundError:
+                        stale = True
+                        source_state = "missing"
+                    except (OSError, ValueError):
+                        stale = True
+                        source_state = "unreadable"
+                results.append(
+                    {
+                        "vault_id": vault_id,
+                        "title": str(row["title"]),
+                        "path": relative_path,
+                        "line_start": line_start,
+                        "line_end": line_end,
+                        "source_sha256": str(row["checksum"]),
+                        "index_generation": actual_generation,
+                        "stale": stale,
+                        "source_status": source_state,
+                        "excerpt": excerpt,
+                        "score": round(
+                            quality[0] * 10000
+                            + quality[1] * 1000
+                            + quality[2] * 100
+                            + quality[3] * 10
+                            + quality[4],
+                            6,
+                        ),
+                    }
+                )
+                results[-1]["evidence"] = text_evidence(
+                    results[-1],
+                    evidence_root,
+                    collection_id=collection_id,
+                )
         return results
     except sqlite3.Error as exc:
         raise RuntimeError(f"Vault index query failed: {index_path}: {exc}") from exc

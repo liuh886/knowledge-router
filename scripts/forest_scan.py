@@ -22,11 +22,17 @@ from typing import Any
 
 from forest_intake import MAX_INTAKE_BYTES, ForestIngestLedger
 from secure_io import (
+    CLOUD_PLACEHOLDER_ATTR_MASK,
+    FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN,
     IO_REPARSE_TAG_MOUNT_POINT,
     IO_REPARSE_TAG_SYMLINK,
     SecureParent,
+    is_cloud_placeholder,
     is_cloud_reparse_tag,
     is_reparse,
+    is_unsafe_link_or_reparse,
     secure_read_source_bytes,
 )
 
@@ -62,15 +68,6 @@ DEFAULT_EXCLUDE_DIRS_FOLDED = frozenset(
     }
 )
 
-FILE_ATTRIBUTE_OFFLINE = 0x1000
-FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x40000
-FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x400000
-CLOUD_PLACEHOLDER_ATTR_MASK = (
-    FILE_ATTRIBUTE_OFFLINE
-    | FILE_ATTRIBUTE_RECALL_ON_OPEN
-    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
-)
-
 BUCKET_ORDER = (
     "forest_ready",
     "research_candidate",
@@ -91,29 +88,20 @@ _COPY_STEM_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-
-def is_cloud_placeholder(info: os.stat_result) -> bool:
-    """Return True if Windows stat attributes indicate an unhydrated cloud placeholder."""
-    return bool(getattr(info, "st_file_attributes", 0) & CLOUD_PLACEHOLDER_ATTR_MASK)
-
-
-def _is_unsafe_link_or_reparse(info: os.stat_result) -> bool:
-    """Return True for symlinks, junctions/mount points, or unknown/non-cloud reparse points."""
-    reparse_tag = int(getattr(info, "st_reparse_tag", 0) or 0)
-    if stat.S_ISLNK(info.st_mode) or reparse_tag in (
-        IO_REPARSE_TAG_SYMLINK,
-        IO_REPARSE_TAG_MOUNT_POINT,
-    ):
-        return True
-    if not is_reparse(info):
-        return False
-    if (
-        stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
-    ) and is_cloud_reparse_tag(reparse_tag):
-        return False
-    if stat.S_ISREG(info.st_mode) and is_cloud_placeholder(info):
-        return False
-    return True
+_is_unsafe_link_or_reparse = is_unsafe_link_or_reparse
+__all__ = [
+    "CLOUD_PLACEHOLDER_ATTR_MASK",
+    "FILE_ATTRIBUTE_OFFLINE",
+    "FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS",
+    "FILE_ATTRIBUTE_RECALL_ON_OPEN",
+    "IO_REPARSE_TAG_MOUNT_POINT",
+    "IO_REPARSE_TAG_SYMLINK",
+    "is_cloud_placeholder",
+    "is_cloud_reparse_tag",
+    "classify_scan_entry",
+    "format_scan_report",
+    "scan_sources",
+]
 
 
 def _normalize_path_key(path: str | Path) -> str:
@@ -135,7 +123,14 @@ def _resolve_scan_root(source_path: str | Path) -> tuple[Path, bool]:
     if ".." in candidate.parts:
         raise ValueError(f"Path traversal is not allowed in scan path: {raw!r}")
 
-    ads_tail = raw[2:] if os.name == "nt" and len(raw) >= 2 and raw[1] == ":" else raw
+    has_drive_prefix = (
+        os.name == "nt"
+        and len(raw) >= 3
+        and raw[0].isalpha()
+        and raw[1] == ":"
+        and raw[2] in ("\\", "/")
+    )
+    ads_tail = raw[2:] if has_drive_prefix else raw
     if ":" in ads_tail:
         raise ValueError(f"Alternate data streams / invalid colons are not allowed: {raw!r}")
 
@@ -778,6 +773,19 @@ def scan_sources(
     }
 
 
+def _format_size_human(size_bytes: int) -> str:
+    """Format byte size as human-readable binary unit plus exact comma-formatted bytes."""
+    size = max(0, int(size_bytes))
+    if size < 1024:
+        return f"{size} B"
+    value = float(size)
+    for unit in ("KiB", "MiB", "GiB", "TiB"):
+        value /= 1024.0
+        if value < 1024.0 or unit == "TiB":
+            return f"{value:.1f} {unit} / {size:,} bytes"
+    return f"{size:,} bytes"
+
+
 def format_scan_report(payload: dict[str, Any]) -> str:
     """Format a ``scan_sources`` payload into a concise Markdown campaign overview."""
     summary = payload["summary"]
@@ -788,7 +796,7 @@ def format_scan_report(payload: dict[str, Any]) -> str:
         "",
         f"- Roots: {', '.join(payload['roots'])}",
         f"- Vault: {payload['vault'] or '(none)'}",
-        f"- Total files: {summary['total_files']} ({summary['total_bytes']} bytes)"
+        f"- Total files: {summary['total_files']} ({_format_size_human(summary['total_bytes'])})"
         + (" [TRUNCATED]" if payload["truncated"] else ""),
         f"- Buckets: forest_ready={buckets['forest_ready']}, "
         f"research_candidate={buckets['research_candidate']}, "
@@ -821,7 +829,7 @@ def format_scan_report(payload: dict[str, Any]) -> str:
         for hint in payload["duplicate_copy_hints"]:
             lines.append(
                 f"- `{hint['copy_relative_path']}` looks like a copy of "
-                f"`{hint['original_relative_path']}` ({hint['size_bytes']} bytes)"
+                f"`{hint['original_relative_path']}` ({_format_size_human(hint['size_bytes'])})"
             )
 
     return "\n".join(lines)

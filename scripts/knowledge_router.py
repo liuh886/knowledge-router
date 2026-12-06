@@ -5,21 +5,16 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import sys
-import time
-import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # Ensure package directory is on sys.path for sibling imports when loaded via console script
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from runtime_release import add_runtime_commands, dispatch_packaged, run_runtime_command, runtime_info
+from runtime_release import dispatch_packaged
 
 if __name__ == '__main__' or __package__:
     try:
@@ -30,108 +25,36 @@ if __name__ == '__main__' or __package__:
     if dispatched is not None:
         raise SystemExit(dispatched)
 
-from capture_broker import create_capture_plan, load_capture_plan
-from context_assembler import assemble_decision_context
-from context_brief import brief_context, format_context_brief
-from context_compile import (
-    compile_context,
-    format_compile_bundle,
-    stage_compiled_card,
-    write_compiled_card,
-)
-from context_delivery import deliver_followups
-from context_events import commit_event, context_history, inspect_event, preview_event
-from context_followups import followup_change, list_followups
-from context_maintenance import maintenance_queue
-from context_review import format_review_agenda, review_agenda
-from context_state import project_state
-from context_store import (
-    check_contexts,
-    compact_context_store,
-    load_context_version,
-    register_contexts,
-)
-from context_tick import poll_contexts
-from maintenance_cycle import (
-    maintenance_coverage,
-    maintenance_status,
-    run_maintenance_cycle,
-)
-from due_time import resolve_due_time
-from evidence import EvidenceRecord, merge_evidence
-from evidence_commands import add_evidence_commands, run_evidence_command
-from fts_indexer import audit_index, scan_notes
-from link_convergence import converge_targets, format_convergence, stage_missing_note
-from knowledge_page import (
-    context_pack,
-    expand_claim,
-    find_page,
-    format_expand,
-    format_page_pack,
-    load_pages,
-    page_status,
-    prepare_page_basis,
-    publish_page,
-)
-from link_graph import context_links, format_context_links
-from project_adapter import (
-    list_projects as list_catalog_projects,
-)
-from project_adapter import (
-    project_status,
-    search_projects,
-    sync_project_catalog,
-)
-from quality_analyzer import (
-    context_quality_queue,
-    project_quality_signals,
-    quality_report,
-    vault_quality_signals,
-)
-from registry import FileLock, VaultConfig, VaultRegistry
-from route_engine import resolve_route
-from runtime_backup import (
-    create_runtime_backup,
-    create_source_checkpoint,
-    restore_backup_archive,
-)
-from secure_io import secure_read_bytes
-from scaffold import scaffold_symbiotic_vault
-from taxonomy_scanner import scan_taxonomy
-from text_budget import budget_brief
-from forest_commands import add_forest_commands, run_forest_command
-from memory_commands import add_memory_commands, run_memory_command
-from research_commands import add_research_commands, run_research_command
-from memory_service import plan_summary
-from mutation_service import commit_and_refresh
-from vault_doctor import (
-    diagnose_vault,
-    diagnostic_counts,
-    format_diagnostics_summary,
-    summarize_diagnostics,
-)
-from vault_service import (
-    active_index_path,
-    inspect_contexts,
-    search_vault,
-    sync_vault,
-    sync_vault_with_scan,
-    vault_status,
-)
+if TYPE_CHECKING:
+    from registry import VaultConfig, VaultRegistry
 
 
 __version__ = "0.4.0"
 
 
-def _emit(value: object, *, json_output: bool, message: str | None = None) -> None:
+def _dump_json(value: object, *, compact: bool = False) -> str:
+    import json
+
+    if compact:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def _emit(
+    value: object,
+    *,
+    json_output: bool,
+    message: str | None = None,
+    compact: bool = False,
+) -> None:
     if json_output:
-        print(json.dumps(value, ensure_ascii=False, indent=2))
+        print(_dump_json(value, compact=compact))
     elif message is not None:
         print(message)
     elif isinstance(value, str):
         print(value)
     else:
-        print(json.dumps(value, ensure_ascii=False, indent=2))
+        print(_dump_json(value, compact=compact))
 
 
 def _record_maintenance(
@@ -144,6 +67,13 @@ def _record_maintenance(
     error: str | None = None,
     duration_ms: float | None = None,
 ) -> None:
+    from datetime import UTC, datetime
+    import json
+    import os
+    from registry import FileLock
+    from secure_io import write_all
+    from vault_doctor import diagnostic_counts
+
     state = registry.vault_state_dir(config)
     event: dict[str, Any] = {
         "schema_version": 1,
@@ -190,15 +120,15 @@ def _record_maintenance(
                 descriptor = state_guard.create_new(name="maintain_audit.jsonl")
             try:
                 os.lseek(descriptor, 0, os.SEEK_END)
-                written = os.write(descriptor, payload)
-                if written != len(payload):
-                    raise OSError("Short maintenance audit write")
+                write_all(descriptor, payload)
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
 
 
 def _maintenance_message(result: dict[str, Any] | list[dict[str, Any]]) -> str:
+    from vault_doctor import format_diagnostics_summary
+
     entries = result if isinstance(result, list) else [result]
     lines: list[str] = []
     for entry in entries:
@@ -213,9 +143,36 @@ def _maintenance_message(result: dict[str, Any] | list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _attach_compact_flag(parser: argparse.ArgumentParser) -> None:
+    """Allow `--compact` after subcommands as well as before the subcommand."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for child in action.choices.values():
+                if "--compact" not in child._option_string_actions:
+                    child.add_argument(
+                        "--compact",
+                        action="store_true",
+                        default=argparse.SUPPRESS,
+                        help=argparse.SUPPRESS,
+                    )
+                _attach_compact_flag(child)
+
+
 def _parser() -> argparse.ArgumentParser:
+    from evidence_commands import add_evidence_commands
+    from forest_commands import add_forest_commands
+    from memory_commands import add_memory_commands
+    from research_commands import add_research_commands
+    from runtime_release import add_runtime_commands
+
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--state-root", type=Path, help="Override external derived-data root")
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Emit compact single-line JSON without indentation to reduce token overhead",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     add_runtime_commands(sub)
     add_evidence_commands(sub)
@@ -606,20 +563,36 @@ def _parser() -> argparse.ArgumentParser:
     add_forest_commands(sub)
     add_memory_commands(sub)
     add_research_commands(sub)
+    _attach_compact_flag(parser)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    compact = bool(getattr(args, "compact", False))
+
+    def emit(value: object, *, json_output: bool, message: str | None = None) -> None:
+        _emit(value, json_output=json_output, message=message, compact=compact)
+
     try:
         if args.command == 'runtime':
+            from runtime_release import run_runtime_command
+
             return run_runtime_command(args)
         if args.command == "research":
+            from research_commands import run_research_command
+
             return run_research_command(args)
+        from registry import VaultRegistry
+
         registry = VaultRegistry(args.state_root)
         if args.command in {'query', 'evidence'}:
+            from evidence_commands import run_evidence_command
+
             return run_evidence_command(args, registry)
         if args.command == "scaffold":
+            from scaffold import scaffold_symbiotic_vault
+
             res = scaffold_symbiotic_vault(
                 args.path,
                 name=args.name,
@@ -633,10 +606,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if res.get("attach"):
                 msg += f"\n  已自动挂载并索引: [{res['attach']['vault_name']}] ({res['attach']['indexed_notes']} 篇笔记)"
-            _emit(res, json_output=args.json, message=msg)
+            emit(res, json_output=args.json, message=msg)
             return 0
 
         if args.command == "attach":
+            from vault_service import sync_vault
+
             config = registry.attach(
                 args.path,
                 name=args.name,
@@ -649,9 +624,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "sync": sync_result,
             }
             if args.projects_root:
+                from project_adapter import sync_project_catalog
+
                 attached = registry.attach_projects(config.id, args.projects_root)
                 result["projects"] = sync_project_catalog(registry, attached)
-            _emit(
+            emit(
                 result,
                 json_output=args.json,
                 message=(
@@ -668,31 +645,37 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "list":
             configs = [item.to_dict() for item in registry.list()]
-            _emit(configs, json_output=args.json)
+            emit(configs, json_output=args.json)
             return 0
 
         if args.command == "checkpoint":
+            from runtime_backup import create_source_checkpoint
+
             result = create_source_checkpoint(args.source_root, args.backup_root, label=args.label)
-            _emit(
+            emit(
                 result,
                 json_output=args.json,
                 message=f"Checkpoint {result['archive']} ({result['entry_count']} entries)",
             )
             return 0
         if args.command == "restore":
+            from runtime_backup import restore_backup_archive
+
             result = restore_backup_archive(
                 args.archive,
                 args.target,
                 allow_empty_existing=args.allow_empty_existing,
             )
-            _emit(
+            emit(
                 result,
                 json_output=args.json,
                 message=f"Restored {result['entry_count']} entries to {result['target']}",
             )
             return 0
         if args.command == "forest" and getattr(args, "forest_command", None) == "scan":
-            return run_forest_command(args, registry, None, _emit)
+            from forest_commands import run_forest_command
+
+            return run_forest_command(args, registry, None, emit)
         if args.command in {"search", "maintain"} and args.all:
             configs = registry.list()
             if not configs:
@@ -701,18 +684,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             config = registry.resolve(getattr(args, "vault", None))
         if args.command == "forest":
-            return run_forest_command(args, registry, config, _emit)
+            from forest_commands import run_forest_command
+
+            return run_forest_command(args, registry, config, emit)
         if args.command in {"triage", "contact", "inbox", "streams"}:
-            return run_memory_command(args, registry, config, _emit)
+            from memory_commands import run_memory_command
+
+            return run_memory_command(args, registry, config, emit)
         if args.command == "backup":
+            from runtime_backup import create_runtime_backup
+
             result = create_runtime_backup(registry, config, args.backup_root, label=args.label)
-            _emit(
+            emit(
                 result,
                 json_output=args.json,
                 message=f"Backup {result['archive']} ({result['entry_count']} entries)",
             )
             return 0
         if args.command == "status":
+            from maintenance_cycle import maintenance_coverage, maintenance_status
+            from runtime_release import runtime_info
+            from vault_service import vault_status
+
             result = vault_status(registry, config, audit=args.audit)
             try:
                 coverage = maintenance_coverage(registry, config, limit=100)
@@ -737,15 +730,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 **runtime,
                 "release": runtime_info(__file__),
             }
-            _emit(result, json_output=args.json)
+            emit(result, json_output=args.json)
         elif args.command == "sync":
+            from vault_service import sync_vault
+
             result = sync_vault(registry, config, force_rebuild=args.full)
-            _emit(
+            emit(
                 result,
                 json_output=args.json,
                 message=f"Indexed {result['indexed_notes']} notes for {config.name}.",
             )
         elif args.command == "search":
+            from vault_service import search_vault
+
             if args.limit < 1 or args.limit > 50:
                 raise ValueError("--limit must be between 1 and 50")
             if args.project and not args.projects:
@@ -755,6 +752,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             for item in configs:
                 results.extend(search_vault(registry, item, args.query, limit=args.limit))
             if args.projects:
+                from evidence import EvidenceRecord, merge_evidence
+                from project_adapter import search_projects
+
                 evidence_groups: list[list[EvidenceRecord]] = [
                     [EvidenceRecord.from_vault_hit(item) for item in results]
                 ]
@@ -781,7 +781,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     item.to_dict(compatibility=item.source_type == "vault") for item in merged
                 ]
                 if args.json:
-                    _emit(canonical, json_output=True)
+                    emit(canonical, json_output=True)
                 elif not canonical:
                     print("No sufficiently relevant Vault or repository evidence found.")
                 else:
@@ -809,7 +809,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             results = results[: args.limit]
             if args.json:
-                _emit(results, json_output=True)
+                emit(results, json_output=True)
             elif not results:
                 print("No sufficiently relevant Vault evidence found.")
             else:
@@ -822,12 +822,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
         elif args.command == "contexts":
             if args.context_command == "tick":
+                from context_tick import poll_contexts
+
                 result = poll_contexts(
                     registry, config, limit=args.limit, max_contexts=args.max_contexts
                 )
-                _emit(result, json_output=args.json)
+                emit(result, json_output=args.json)
                 return 2 if result["scan_incomplete"] else 0
             elif args.context_command == "followups":
+                from context_followups import list_followups
+
                 result = list_followups(
                     registry,
                     config,
@@ -836,6 +840,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     limit=args.limit,
                 )
             elif args.context_command == "deliver":
+                from context_delivery import deliver_followups
+
                 result = deliver_followups(
                     registry,
                     config,
@@ -844,14 +850,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                     retry_failed=args.retry_failed,
                 )
             elif args.context_command == "due":
+                from context_maintenance import maintenance_queue
+
                 result = maintenance_queue(registry, config, limit=args.limit)
-                _emit(result, json_output=args.json)
+                emit(result, json_output=args.json)
                 return 0
             elif args.context_command == "coverage":
+                from maintenance_cycle import maintenance_coverage
+
                 result = maintenance_coverage(registry, config, limit=args.limit)
-                _emit(result, json_output=args.json)
+                emit(result, json_output=args.json)
                 return 2 if result["scan_incomplete"] else 0
             elif args.context_command == "links":
+                from link_graph import context_links, format_context_links
+
                 result = context_links(
                     registry,
                     config,
@@ -859,13 +871,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                     limit=args.limit,
                     rebuild=args.rebuild,
                 )
-                _emit(
+                emit(
                     result,
                     json_output=args.json,
                     message=format_context_links(result),
                 )
                 return 0
             elif args.context_command == "compile":
+                from context_compile import (
+                    compile_context,
+                    format_compile_bundle,
+                    stage_compiled_card,
+                    write_compiled_card,
+                )
+                from secure_io import secure_read_bytes
+
                 if args.save:
                     if not args.content_file:
                         raise ValueError("--save requires --content-file")
@@ -882,7 +902,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         title=args.title,
                         expected_source_snapshot=args.expected_source_snapshot,
                     )
-                    _emit(
+                    emit(
                         written,
                         json_output=args.json,
                         message=(
@@ -911,7 +931,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         title=args.title,
                         idempotency_key=args.idempotency_key,
                     )
-                    _emit(
+                    emit(
                         staged,
                         json_output=args.json,
                         message=(
@@ -929,13 +949,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     target=args.target,
                     query=getattr(args, "query", None),
                 )
-                _emit(
+                emit(
                     bundle,
                     json_output=args.json,
                     message=format_compile_bundle(bundle),
                 )
                 return 0
             elif args.context_command == "review":
+                from context_review import format_review_agenda, review_agenda
+
                 agenda = review_agenda(
                     registry,
                     config,
@@ -944,13 +966,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                     code=args.code,
                     record=not args.no_record,
                 )
-                _emit(
+                emit(
                     agenda,
                     json_output=args.json,
                     message=format_review_agenda(agenda),
                 )
                 return 2 if agenda["scan_incomplete"] else 0
             elif args.context_command == "converge":
+                from context_store import load_context_version
+                from fts_indexer import scan_notes
+                from link_convergence import (
+                    converge_targets,
+                    format_convergence,
+                    stage_missing_note,
+                )
+
                 if args.create:
                     if not args.target_path:
                         raise ValueError("--create requires --target-path")
@@ -966,7 +996,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         title=args.title,
                         idempotency_key=args.idempotency_key,
                     )
-                    _emit(
+                    emit(
                         staged,
                         json_output=args.json,
                         message=(
@@ -1007,15 +1037,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "suggestion. Suggestions are not verdicts and nothing is written."
                     ),
                 }
-                _emit(
+                emit(
                     result,
                     json_output=args.json,
                     message=format_convergence(report),
                 )
                 return 2 if scan_incomplete else 0
             elif args.context_command == "compact":
+                from context_store import compact_context_store
+
                 result = compact_context_store(registry, config)
-                _emit(
+                emit(
                     result,
                     json_output=args.json,
                     message=(
@@ -1026,36 +1058,49 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return 0
             elif args.context_command == "get":
+                from knowledge_page import context_pack, format_page_pack
+
                 pack = context_pack(
                     registry,
                     config,
                     args.selector,
                     budget_tokens=args.budget_tokens,
                 )
-                _emit(
+                emit(
                     pack,
                     json_output=args.json,
                     message=format_page_pack(pack),
                 )
                 return 0
             elif args.context_command == "expand":
+                from knowledge_page import expand_claim, format_expand
+
                 expanded = expand_claim(
                     registry, config, args.page_id, args.claim_id, depth=args.depth
                 )
-                _emit(
+                emit(
                     expanded,
                     json_output=args.json,
                     message=format_expand(expanded),
                 )
                 return 0
             elif args.context_command == "page":
+                from knowledge_page import (
+                    find_page,
+                    load_pages,
+                    page_status,
+                    prepare_page_basis,
+                    publish_page,
+                )
+                from secure_io import secure_read_bytes
+
                 if args.page_command == "basis":
                     draft = ''
                     if args.content_file:
                         draft_path = args.content_file.expanduser().absolute()
                         draft = secure_read_bytes(draft_path.parent, draft_path.name).decode('utf-8-sig')
                     result = prepare_page_basis(registry, config, args.selector, draft_text=draft)
-                    _emit(result, json_output=args.json)
+                    emit(result, json_output=args.json)
                     return 0
                 if args.page_command == "publish":
                     draft_path = args.content_file.expanduser().absolute()
@@ -1074,7 +1119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         page_type=args.page_type,
                         expected_source_snapshot=args.expected_source_snapshot,
                     )
-                    _emit(
+                    emit(
                         published,
                         json_output=args.json,
                         message=(
@@ -1099,7 +1144,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 "stale": status["stale"],
                             }
                         )
-                    _emit(
+                    emit(
                         {"page_count": len(rows), "pages": rows},
                         json_output=args.json,
                         message="\n".join(
@@ -1113,7 +1158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if page is None:
                     raise FileNotFoundError(f"No published page matches: {args.page_id}")
                 status = page_status(registry, config, page)
-                _emit(
+                emit(
                     {"page": page, "status": status},
                     json_output=args.json,
                     message=(
@@ -1124,8 +1169,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return 0
             elif args.context_command == "state":
+                from context_state import project_state
+
                 result = project_state(registry, config, args.context_id, limit=args.limit)
             elif args.context_command == "brief":
+                from context_brief import brief_context, format_context_brief
+
                 result = brief_context(
                     registry,
                     config,
@@ -1134,16 +1183,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                     limit=args.limit,
                     project_id=args.project,
                 )
-                _emit(result, json_output=args.json, message=format_context_brief(result))
+                emit(result, json_output=args.json, message=format_context_brief(result))
                 return 0
             elif args.context_command == "history":
+                from context_events import context_history
+
                 result = context_history(registry, config, args.context_id, limit=args.limit)
             elif args.context_command == "capture":
+                from context_events import preview_event
+
                 change = None
                 due_resolution = None
                 if args.timezone and not args.due_at:
                     raise ValueError("--timezone requires --due-at")
                 if args.followup_id or args.followup_title or args.due_at or args.followup_status:
+                    from context_followups import followup_change
+                    from due_time import resolve_due_time
+
                     if args.state_field or args.state_value:
                         raise ValueError("Use follow-up fields or generic state fields, not both")
                     if not args.followup_id or not args.followup_title or not args.due_at:
@@ -1181,10 +1237,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if due_resolution:
                     result["due_resolution"] = due_resolution
             elif args.context_command == "commit":
+                from context_events import commit_event
+
                 result = commit_event(registry, config, args.event_id)
             elif args.context_command == "event":
+                from context_events import inspect_event
+
                 result = inspect_event(registry, config, args.event_id)
             elif args.context_command == "register":
+                import json
+                from context_store import register_contexts
+                from secure_io import secure_read_bytes
+
                 path = args.definitions.expanduser().absolute()
                 definitions = json.loads(
                     secure_read_bytes(path.parent, path.name).decode("utf-8-sig")
@@ -1196,12 +1260,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     expected_revision=args.expected_revision,
                 )
             elif args.context_command == "check":
+                from context_store import check_contexts
+
                 if args.definitions:
                     raise ValueError(
                         "contexts check uses registered definitions; omit --definitions"
                     )
                 result = check_contexts(registry, config, limit=args.limit)
             else:
+                from vault_service import inspect_contexts
+
                 result = inspect_contexts(
                     config,
                     registry=registry,
@@ -1210,15 +1278,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                     details=getattr(args, "details", False),
                     limit=args.limit,
                 )
-            _emit(result, json_output=args.json)
+            emit(result, json_output=args.json)
             if result.get("status") == "applied_pending_index":
                 return 2
         elif args.command == "route":
+            from route_engine import resolve_route
+            from taxonomy_scanner import scan_taxonomy
+
             route = resolve_route(
                 args.text, scan_taxonomy(config.root_path), vault_root=config.root_path
             )
-            _emit(route.to_dict(), json_output=args.json)
+            emit(route.to_dict(), json_output=args.json)
         elif args.command == "capture":
+            from capture_broker import create_capture_plan, load_capture_plan
+            from memory_service import plan_summary
+
             if args.plan_id and args.text:
                 raise ValueError("Use either capture text or --plan-id, not both")
             if args.plan_id and not args.commit:
@@ -1230,6 +1304,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 plan = load_capture_plan(state_dir, args.plan_id)
                 route_data = None
             else:
+                from route_engine import resolve_route
+                from taxonomy_scanner import scan_taxonomy
+
                 route = resolve_route(
                     args.text,
                     scan_taxonomy(config.root_path),
@@ -1247,7 +1324,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 route_data = route.to_dict()
             summary = plan_summary(plan)
             if not args.commit:
-                _emit(
+                emit(
                     {
                         "status": "preview",
                         "write_policy": config.write_policy,
@@ -1262,8 +1339,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ),
                 )
             else:
+                from mutation_service import commit_and_refresh
+
                 result = {"plan": summary, **commit_and_refresh(registry, config, plan)}
-                _emit(
+                emit(
                     result,
                     json_output=args.json,
                     message=result.get("message", f"Committed {plan.action}: {plan.relative_path}"),
@@ -1271,19 +1350,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if result["status"] == "applied_pending_index":
                     return 2
         elif args.command == "brief":
+            from context_assembler import assemble_decision_context
+            from vault_service import active_index_path
+
             if args.project and not args.projects:
                 raise ValueError("--project requires --projects")
-            repository_evidence = (
-                search_projects(
+            if args.projects:
+                from project_adapter import search_projects
+
+                repository_evidence = search_projects(
                     registry,
                     config,
                     args.topic,
                     limit=5,
                     project_id=args.project,
                 )
-                if args.projects
-                else []
-            )
+            else:
+                repository_evidence = []
             result = assemble_decision_context(
                 config.root_path,
                 active_index_path(registry, config),
@@ -1293,13 +1376,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 repository_evidence=repository_evidence,
             )
             if args.budget_tokens is not None:
+                from text_budget import budget_brief
+
                 result = budget_brief(result, args.budget_tokens)
-            _emit(result, json_output=args.json, message=result["markdown"])
+            emit(result, json_output=args.json, message=result["markdown"])
         elif args.command == "projects":
+            from project_adapter import (
+                list_projects as list_catalog_projects,
+                project_status,
+                sync_project_catalog,
+            )
+
             if args.project_command == "attach":
                 attached = registry.attach_projects(config.id, args.path)
                 result = sync_project_catalog(registry, attached)
-                _emit(
+                emit(
                     result,
                     json_output=args.json,
                     message=(
@@ -1309,7 +1400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             elif args.project_command == "sync":
                 result = sync_project_catalog(registry, config)
-                _emit(
+                emit(
                     result,
                     json_output=args.json,
                     message=(
@@ -1319,15 +1410,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             elif args.project_command == "status":
                 result = project_status(registry, config)
-                _emit(result, json_output=args.json)
+                emit(result, json_output=args.json)
             else:
                 result = list_catalog_projects(registry, config)
-                _emit(result, json_output=args.json)
+                emit(result, json_output=args.json)
         elif args.command == "quality":
+            from context_store import load_context_version
+            from fts_indexer import scan_notes
+            from quality_analyzer import (
+                context_quality_queue,
+                project_quality_signals,
+                quality_report,
+                vault_quality_signals,
+            )
+            from vault_doctor import diagnose_vault
+
             source_scan = scan_notes(config.root_path)
             doctor_report = diagnose_vault(config.root_path, source_scan=source_scan)
             signals = vault_quality_signals(config.id, doctor_report, source_scan)
             if config.project_catalog and not args.vault_only:
+                from project_adapter import list_projects as list_catalog_projects
+
                 signals.extend(project_quality_signals(list_catalog_projects(registry, config)))
             result = quality_report(signals, detail_limit=args.detail_limit, details=args.details)
             version = load_context_version(registry, config)
@@ -1338,7 +1441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 source_scan=source_scan,
                 doctor_report=doctor_report,
             )
-            _emit(
+            emit(
                 result,
                 json_output=args.json,
                 message=(
@@ -1349,6 +1452,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if result["status"] == "findings":
                 return 1
         elif args.command == "doctor":
+            from vault_doctor import (
+                diagnose_vault,
+                format_diagnostics_summary,
+                summarize_diagnostics,
+            )
+
             full_report = diagnose_vault(
                 config.root_path, include_daily_orphans=args.include_daily_orphans
             )
@@ -1357,7 +1466,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.details
                 else summarize_diagnostics(full_report, detail_limit=args.detail_limit)
             )
-            _emit(
+            emit(
                 result,
                 json_output=args.json,
                 message=format_diagnostics_summary(result),
@@ -1365,10 +1474,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             if full_report["status"] == "issues_found":
                 return 1
         elif args.command == "maintain":
+            import time
+            import uuid
+
             audit_only = args.no_sync or args.audit_only
             if args.detail_limit < 0 or args.detail_limit > 100:
                 raise ValueError("--detail-limit must be between 0 and 100")
             if args.with_tick:
+                from maintenance_cycle import run_maintenance_cycle
+
                 if args.tick_limit < 1 or args.tick_limit > 100:
                     raise ValueError("--tick-limit must be between 1 and 100")
                 if args.tick_max_contexts < 1 or args.tick_max_contexts > 1000:
@@ -1393,8 +1507,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     if cycle.get("status") in {"failed", "incomplete"}:
                         incomplete_or_failed = True
                 result = cycles if args.all else cycles[0]
-                _emit(result, json_output=args.json)
+                emit(result, json_output=args.json)
                 return 2 if incomplete_or_failed else 0
+            from fts_indexer import audit_index, scan_notes
+            from vault_doctor import diagnose_vault, summarize_diagnostics
+            from vault_service import active_index_path, sync_vault_with_scan
+
             configs = sorted(registry.list(), key=lambda item: item.id) if args.all else [config]
             maintained: list[dict[str, Any]] = []
             failures = False
@@ -1464,7 +1582,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         raise
                 maintained.append(entry)
             result = maintained if args.all else maintained[0]
-            _emit(
+            emit(
                 result,
                 json_output=args.json,
                 message=_maintenance_message(result),

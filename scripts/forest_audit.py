@@ -6,6 +6,9 @@ so there is zero duplicated Vault scanning logic and zero filesystem mutation.
 
 from __future__ import annotations
 
+import bisect
+import heapq
+import math
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -20,6 +23,7 @@ from forest_parser import (
     iter_cjk_bigrams,
     lint_branch,
     strip_markdown_for_speech,
+    update_fence_state,
 )
 
 DEFAULT_MIN_SIMILARITY = 0.38
@@ -27,6 +31,7 @@ DEFAULT_TOP_REFURBISH = 15
 MAX_REDUNDANCY_PAIRS = 20
 THIN_BRANCH_MIN_LEAVES = 3
 MIN_LEAF_SPOKEN_CHARS = 30
+# Kept for backward compatibility; AllPairs prefix-filtering is exact at all corpus sizes.
 CANDIDATE_PRUNE_LEAF_THRESHOLD = 1500
 
 REPORTESE_PHRASES: tuple[str, ...] = (
@@ -41,7 +46,7 @@ REPORTESE_PHRASES: tuple[str, ...] = (
 )
 
 _REPORTESE_RE = re.compile("|".join(re.escape(p) for p in REPORTESE_PHRASES))
-_FENCE_BLOCK_RE = re.compile(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$")
+_INLINE_CODE_RE = re.compile(r"``[^\n]+?``|`[^`\n]+`")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
 
 _EN_STOPWORDS = EN_STOPWORDS | frozenset(
@@ -60,7 +65,15 @@ _STRUCTURAL_WARNING_CODES = frozenset(
 
 
 def _strip_fenced_blocks(text: str) -> str:
-    return _FENCE_BLOCK_RE.sub(" ", text)
+    """Strip CommonMark §4.5 fenced code blocks (including nested 4-backtick fences)."""
+    kept_lines: list[str] = []
+    fence_state: tuple[str, int] | None = None
+    for line in text.splitlines():
+        fence_state, is_fence = update_fence_state(line, fence_state)
+        if is_fence or fence_state is not None:
+            continue
+        kept_lines.append(line)
+    return "\n".join(kept_lines)
 
 
 def _grade_for_score(score: int) -> str:
@@ -73,22 +86,27 @@ def _grade_for_score(score: int) -> str:
     return "D"
 
 
-def _leaf_token_set(leaf: ParsedLeaf) -> set[str]:
-    """Build CJK bigrams + ASCII words (>=3 chars, minus trivial stopwords) for a leaf."""
-    spoken = strip_markdown_for_speech(f"{leaf.heading}\n{leaf.body}").casefold()
-    if not spoken:
+def _tokens_from_spoken(spoken_folded: str) -> set[str]:
+    """Extract CJK bigrams + ASCII words (>=3 chars, minus stopwords) from casefolded text."""
+    if not spoken_folded:
         return set()
     tokens = {
         bigram
-        for bigram in iter_cjk_bigrams(spoken, include_single=False)
+        for bigram in iter_cjk_bigrams(spoken_folded, include_single=False)
         if bigram not in CJK_STOP_BIGRAMS
     }
-    without_cjk = CJK_RUN_RE.sub(" ", spoken)
+    without_cjk = CJK_RUN_RE.sub(" ", spoken_folded)
     for word in _ASCII_WORD_RE.findall(without_cjk):
         if len(word) < 3 or word in _EN_STOPWORDS or word.isdigit():
             continue
         tokens.add(word)
     return tokens
+
+
+def _leaf_token_set(leaf: ParsedLeaf) -> set[str]:
+    """Build CJK bigrams + ASCII words (>=3 chars, minus trivial stopwords) for a leaf."""
+    spoken = strip_markdown_for_speech(f"{leaf.heading}\n{leaf.body}").casefold()
+    return _tokens_from_spoken(spoken)
 
 
 def _normalize_branches(
@@ -133,7 +151,7 @@ def _detect_reportese_findings(parsed: ParsedBranch) -> list[dict[str, Any]]:
     """High-precision scan for bureaucratic/reportese clichés across branch leaves."""
     findings: list[dict[str, Any]] = []
     for leaf in parsed.leaves:
-        cleaned = _strip_fenced_blocks(f"{leaf.heading}\n{leaf.body}")
+        cleaned = _INLINE_CODE_RE.sub(" ", _strip_fenced_blocks(f"{leaf.heading}\n{leaf.body}"))
         matched = list(dict.fromkeys(_REPORTESE_RE.findall(cleaned)))
         if not matched:
             continue
@@ -188,15 +206,38 @@ def _deduct_branch_score(findings: list[dict[str, Any]]) -> tuple[int, dict[str,
     return score, deductions
 
 
-def _detect_redundant_leaves(
-    branches: list[ParsedBranch],
+class _TopPairEntry:
+    """Min-heap wrapper keeping exact top-K by (-sim, leaf_a, leaf_b)."""
+
+    __slots__ = ("sim", "leaf_a", "leaf_b", "a_idx", "b_idx")
+
+    def __init__(self, sim: float, leaf_a: str, leaf_b: str, a_idx: int, b_idx: int) -> None:
+        self.sim = sim
+        self.leaf_a = leaf_a
+        self.leaf_b = leaf_b
+        self.a_idx = a_idx
+        self.b_idx = b_idx
+
+    def __lt__(self, other: _TopPairEntry) -> bool:
+        if self.sim != other.sim:
+            return self.sim < other.sim
+        return (self.leaf_a, self.leaf_b) > (other.leaf_a, other.leaf_b)
+
+
+def _detect_redundant_leaves_with_stats(
+    branches: Sequence[ParsedBranch],
     *,
     min_similarity: float = DEFAULT_MIN_SIMILARITY,
-    max_pairs: int = MAX_REDUNDANCY_PAIRS,
-) -> list[dict[str, Any]]:
-    """Find cross-leaf near-duplicates via Dice overlap with inverted-index candidate pruning."""
+    max_pairs: int | None = MAX_REDUNDANCY_PAIRS,
+) -> tuple[list[dict[str, Any]], Counter[tuple[str, str]], int]:
+    """Find cross-leaf near-duplicates via exact AllPairs prefix-filtering for Dice similarity.
+
+    Deferring ``sorted(shared)`` and dict allocation to only the top ``max_pairs``
+    results avoids memory/sort blowups on dense corpora while preserving exact
+    ``branch_hits`` and ``total_pairs`` across every matching pair.
+    """
     eligible: list[dict[str, Any]] = []
-    postings: dict[str, list[int]] = {}
+    doc_freq: Counter[str] = Counter()
 
     for branch in branches:
         for leaf in branch.leaves:
@@ -205,62 +246,149 @@ def _detect_redundant_leaves(
             spoken_body = strip_markdown_for_speech(leaf.body)
             if len(spoken_body) < MIN_LEAF_SPOKEN_CHARS:
                 continue
-            tokens = _leaf_token_set(leaf)
+            spoken_heading = strip_markdown_for_speech(leaf.heading)
+            spoken_full = (
+                f"{spoken_heading} {spoken_body}".casefold()
+                if spoken_heading
+                else spoken_body.casefold()
+            )
+            tokens = _tokens_from_spoken(spoken_full)
             if not tokens:
                 continue
-            idx = len(eligible)
             eligible.append(
                 {
+                    "orig_idx": len(eligible),
                     "leaf_id": leaf.leaf_id,
                     "tree": leaf.tree,
                     "branch": leaf.branch,
+                    "branch_key": (leaf.tree, leaf.branch),
                     "tokens": tokens,
+                    "length": len(tokens),
                 }
             )
             for tok in tokens:
-                postings.setdefault(tok, []).append(idx)
+                doc_freq[tok] += 1
 
     n_leaves = len(eligible)
     if n_leaves < 2:
-        return []
+        return [], Counter(), 0
 
-    doc_freq = {tok: len(idxs) for tok, idxs in postings.items()}
-    prune_large = n_leaves > CANDIDATE_PRUNE_LEAF_THRESHOLD
-    max_df = max(50, int(n_leaves * 0.15)) if prune_large else n_leaves + 1
+    # Sort eligible leaves by token count ascending for monotonic length filtering.
+    eligible.sort(key=lambda rec: (rec["length"], rec["orig_idx"]))
+    lengths = [rec["length"] for rec in eligible]
+    token_sets = [rec["tokens"] for rec in eligible]
+    orig_indices = [rec["orig_idx"] for rec in eligible]
+    leaf_ids = [rec["leaf_id"] for rec in eligible]
+    branch_keys = [rec["branch_key"] for rec in eligible]
 
-    pair_overlap: Counter[tuple[int, int]] = Counter()
-    for _tok, idxs in postings.items():
-        if len(idxs) < 2 or len(idxs) > max_df:
+    threshold = float(min_similarity)
+    ratio = threshold / (2.0 - threshold)
+    postings: dict[str, list[int]] = {}
+    posting_lengths: dict[str, list[int]] = {}
+    branch_hits: Counter[tuple[str, str]] = Counter()
+    total_pairs = 0
+    top_heap: list[_TopPairEntry] = []
+    raw_pairs: list[_TopPairEntry] = []
+
+    for j in range(n_leaves):
+        tokens_j = token_sets[j]
+        len_j = lengths[j]
+
+        # Skip df == 1 tokens completely; sort remaining tokens by global df ascending.
+        shared_tokens = [tok for tok in tokens_j if doc_freq[tok] >= 2]
+        if not shared_tokens:
             continue
-        for pos_a in range(len(idxs) - 1):
-            a = idxs[pos_a]
-            for pos_b in range(pos_a + 1, len(idxs)):
-                b = idxs[pos_b]
-                pair_overlap[(a, b)] += 1
+        shared_tokens.sort(key=lambda t: (doc_freq[t], t))
+
+        min_len = max(1, math.ceil(ratio * len_j - 1e-12))
+        probe_prefix_len = len(shared_tokens) - min_len + 1
+        if probe_prefix_len > 0:
+            candidates: set[int] = set()
+            for tok in shared_tokens[:probe_prefix_len]:
+                posting = postings.get(tok)
+                if not posting:
+                    continue
+                p_lens = posting_lengths[tok]
+                if p_lens[0] >= min_len:
+                    candidates.update(posting)
+                elif p_lens[-1] >= min_len:
+                    start = bisect.bisect_left(p_lens, min_len)
+                    candidates.update(posting[start:])
+                if len(candidates) >= j:
+                    break
+
+            bkey_j = branch_keys[j]
+            orig_j = orig_indices[j]
+            for i in candidates:
+                overlap = len(token_sets[i] & tokens_j)
+                if not overlap:
+                    continue
+                similarity = (2.0 * overlap) / (lengths[i] + len_j)
+                if similarity < threshold:
+                    continue
+
+                total_pairs += 1
+                bkey_i = branch_keys[i]
+                branch_hits[bkey_i] += 1
+                if bkey_j != bkey_i:
+                    branch_hits[bkey_j] += 1
+
+                if orig_indices[i] < orig_j:
+                    a_idx, b_idx = i, j
+                else:
+                    a_idx, b_idx = j, i
+
+                sim_rounded = round(similarity, 4)
+                if max_pairs is None:
+                    raw_pairs.append(
+                        _TopPairEntry(sim_rounded, leaf_ids[a_idx], leaf_ids[b_idx], a_idx, b_idx)
+                    )
+                elif max_pairs > 0:
+                    if len(top_heap) < max_pairs:
+                        heapq.heappush(
+                            top_heap,
+                            _TopPairEntry(
+                                sim_rounded, leaf_ids[a_idx], leaf_ids[b_idx], a_idx, b_idx
+                            ),
+                        )
+                    else:
+                        worst = top_heap[0]
+                        if sim_rounded > worst.sim or (
+                            sim_rounded == worst.sim
+                            and (leaf_ids[a_idx], leaf_ids[b_idx])
+                            < (worst.leaf_a, worst.leaf_b)
+                        ):
+                            heapq.heapreplace(
+                                top_heap,
+                                _TopPairEntry(
+                                    sim_rounded, leaf_ids[a_idx], leaf_ids[b_idx], a_idx, b_idx
+                                ),
+                            )
+
+        index_min_overlap = max(1, math.ceil(threshold * len_j - 1e-12))
+        index_prefix_len = len(shared_tokens) - index_min_overlap + 1
+        if index_prefix_len > 0:
+            for tok in shared_tokens[:index_prefix_len]:
+                postings.setdefault(tok, []).append(j)
+                posting_lengths.setdefault(tok, []).append(len_j)
+
+    selected = raw_pairs if max_pairs is None else top_heap
+    selected.sort(key=lambda item: (-item.sim, item.leaf_a, item.leaf_b))
+    if max_pairs is not None:
+        selected = selected[:max_pairs]
 
     pairs: list[dict[str, Any]] = []
-    for (idx_a, idx_b), overlap_hint in pair_overlap.items():
-        if prune_large and overlap_hint < 2:
-            continue
-        rec_a = eligible[idx_a]
-        rec_b = eligible[idx_b]
-        tokens_a: set[str] = rec_a["tokens"]
-        tokens_b: set[str] = rec_b["tokens"]
-        shared = tokens_a & tokens_b
-        if not shared:
-            continue
-        similarity = (2.0 * len(shared)) / (len(tokens_a) + len(tokens_b))
-        if similarity < min_similarity:
-            continue
-
+    for item in selected:
+        rec_a = eligible[item.a_idx]
+        rec_b = eligible[item.b_idx]
+        shared = rec_a["tokens"] & rec_b["tokens"]
         if rec_a["tree"] == rec_b["tree"] and rec_a["branch"] == rec_b["branch"]:
             scope = "same_branch"
         elif rec_a["tree"] == rec_b["tree"]:
             scope = "cross_branch"
         else:
             scope = "cross_tree"
-
-        ranked_shared = sorted(shared, key=lambda t: (doc_freq.get(t, 0), t))[:6]
+        ranked_shared = sorted(shared, key=lambda t: (doc_freq[t], t))[:6]
         pairs.append(
             {
                 "leaf_a": rec_a["leaf_id"],
@@ -269,14 +397,27 @@ def _detect_redundant_leaves(
                 "branch_a": rec_a["branch"],
                 "tree_b": rec_b["tree"],
                 "branch_b": rec_b["branch"],
-                "similarity": round(similarity, 4),
+                "similarity": item.sim,
                 "scope": scope,
                 "shared_terms": ranked_shared,
             }
         )
+    return pairs, branch_hits, total_pairs
 
-    pairs.sort(key=lambda item: (-item["similarity"], item["leaf_a"], item["leaf_b"]))
-    return pairs[:max_pairs]
+
+def _detect_redundant_leaves(
+    branches: list[ParsedBranch],
+    *,
+    min_similarity: float = DEFAULT_MIN_SIMILARITY,
+    max_pairs: int | None = MAX_REDUNDANCY_PAIRS,
+) -> list[dict[str, Any]]:
+    """Find cross-leaf near-duplicates via exact AllPairs prefix-filtering for Dice similarity."""
+    pairs, _, _ = _detect_redundant_leaves_with_stats(
+        branches,
+        min_similarity=min_similarity,
+        max_pairs=max_pairs,
+    )
+    return pairs
 
 
 def _recommended_actions(issue_counts: dict[str, int], redundancy_hits: int) -> list[str]:
@@ -317,18 +458,13 @@ def audit_forest_data(
         for tree_name, stems in (moc_drift_by_tree or {}).items()
     }
 
-    redundancy_pairs = _detect_redundant_leaves(
-        branches,
-        min_similarity=float(min_similarity),
-        max_pairs=MAX_REDUNDANCY_PAIRS,
+    redundancy_pairs, redundancy_by_branch, total_redundancy_pairs = (
+        _detect_redundant_leaves_with_stats(
+            branches,
+            min_similarity=float(min_similarity),
+            max_pairs=MAX_REDUNDANCY_PAIRS,
+        )
     )
-    redundancy_by_branch: Counter[tuple[str, str]] = Counter()
-    for pair in redundancy_pairs:
-        key_a = (pair["tree_a"], pair["branch_a"])
-        key_b = (pair["tree_b"], pair["branch_b"])
-        redundancy_by_branch[key_a] += 1
-        if key_b != key_a:
-            redundancy_by_branch[key_b] += 1
 
     branch_reports: list[dict[str, Any]] = []
     grade_distribution = {"A": 0, "B": 0, "C": 0, "D": 0}
@@ -469,7 +605,7 @@ def audit_forest_data(
         "grade_distribution": grade_distribution,
         "warning_count": total_warnings,
         "info_count": total_infos,
-        "redundancy_pair_count": len(redundancy_pairs),
+        "redundancy_pair_count": total_redundancy_pairs,
         "refurbishment_count": len(refurbishment_queue),
     }
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import stat
 from collections.abc import Callable, Sequence
@@ -79,6 +80,8 @@ from text_document import TextDocument
 import vault_service
 
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
+_WHITESPACE_RE = re.compile(r"\s+")
+_SEARCH_EXCERPT_MAX_CHARS = 280
 _MOC_SYNC_START = "<!-- kr:moc-sync:start -->"
 _MOC_SYNC_END = "<!-- kr:moc-sync:end -->"
 _TREE_MOC_AUTO_HEADING = "## 新增待整理枝干"
@@ -151,9 +154,11 @@ def _scan_forest(
     config: VaultConfig,
     *,
     tree: str | None = None,
+    branch: str | None = None,
     cjk_cpm: int = DEFAULT_CJK_CPM,
     en_wpm: int = DEFAULT_EN_WPM,
     include_heading: bool = True,
+    include_lint: bool = False,
 ) -> dict[str, Any]:
     checked_at = utc_now_iso()
     unmigrated_counts: dict[str, int] = {}
@@ -164,6 +169,7 @@ def _scan_forest(
     for parsed in iter_vault_branches(
         config.root_path,
         tree=tree,
+        branch=branch,
         cjk_cpm=cjk_cpm,
         en_wpm=en_wpm,
         include_heading=include_heading,
@@ -171,7 +177,8 @@ def _scan_forest(
     ):
         branches.append(parsed)
         branches_by_tree.setdefault(parsed.tree, []).append(parsed)
-        structural_findings.extend(lint_branch(parsed))
+        if include_lint:
+            structural_findings.extend(lint_branch(parsed))
 
     trees: list[dict[str, Any]] = []
     for tree_name, tree_branches in branches_by_tree.items():
@@ -268,12 +275,10 @@ def list_leaves(
     if size_band is not None and size_band not in VALID_SIZE_BANDS:
         raise ValueError(f"Unknown size_band: {size_band!r}")
     branch_filter = validate_branch_name(branch) if branch is not None else None
-    scan = _scan_forest(config, tree=tree, cjk_cpm=cjk_cpm, en_wpm=en_wpm)
+    scan = _scan_forest(config, tree=tree, branch=branch_filter, cjk_cpm=cjk_cpm, en_wpm=en_wpm)
     checked_at = scan["checked_at"]
     items: list[dict[str, Any]] = []
     for parsed_branch in scan["branches"]:
-        if branch_filter is not None and parsed_branch.branch != branch_filter:
-            continue
         for leaf in parsed_branch.leaves:
             if size_band is not None and leaf.size_band != size_band:
                 continue
@@ -302,6 +307,64 @@ def _query_terms(query: str) -> list[str]:
     return list(dict.fromkeys(terms))
 
 
+def _build_search_excerpt(
+    raw_text: str,
+    phrase: str,
+    terms: Sequence[str],
+    *,
+    max_chars: int = _SEARCH_EXCERPT_MAX_CHARS,
+) -> str:
+    """Return a concise <= max_chars snippet centered around the first matched term."""
+    compact = _WHITESPACE_RE.sub(" ", raw_text).strip()
+    if len(compact) <= max_chars:
+        return compact
+
+    lowered = compact.casefold()
+    hit_pos = -1
+    hit_len = 0
+    if phrase:
+        pos = lowered.find(phrase)
+        if pos != -1:
+            hit_pos = pos
+            hit_len = len(phrase)
+    if hit_pos == -1:
+        for term in terms:
+            pos = lowered.find(term)
+            if pos != -1:
+                hit_pos = pos
+                hit_len = len(term)
+                break
+
+    if hit_pos == -1:
+        return compact[: max(1, max_chars - 1)].rstrip() + "…"
+
+    half_before = max(0, (max_chars - hit_len) // 2)
+    start = max(0, hit_pos - half_before)
+    end = start + max_chars
+    if end > len(compact):
+        end = len(compact)
+        start = max(0, end - max_chars)
+
+    has_prefix = start > 0
+    has_suffix = end < len(compact)
+    ellipsis_cost = (1 if has_prefix else 0) + (1 if has_suffix else 0)
+    if ellipsis_cost:
+        inner_budget = max(1, max_chars - ellipsis_cost)
+        start = max(0, min(start, hit_pos))
+        end = min(len(compact), start + inner_budget)
+        if end < hit_pos + hit_len and hit_len <= inner_budget:
+            end = min(len(compact), hit_pos + hit_len)
+            start = max(0, end - inner_budget)
+        has_prefix = start > 0
+        has_suffix = end < len(compact)
+
+    snippet = compact[start:end].strip()
+    result = f"{'…' if has_prefix else ''}{snippet}{'…' if has_suffix else ''}"
+    if len(result) > max_chars:
+        result = result[: max(1, max_chars - 1)].rstrip() + "…"
+    return result
+
+
 def search_leaves(
     registry: VaultRegistry,
     config: VaultConfig,
@@ -324,15 +387,13 @@ def search_leaves(
         raise ValueError(f"Unknown size_band: {size_band!r}")
     branch_filter = validate_branch_name(branch) if branch is not None else None
 
-    scan = _scan_forest(config, tree=tree, cjk_cpm=cjk_cpm, en_wpm=en_wpm)
+    scan = _scan_forest(config, tree=tree, branch=branch_filter, cjk_cpm=cjk_cpm, en_wpm=en_wpm)
     checked_at = scan["checked_at"]
     phrase = query.strip().casefold()
     terms = _query_terms(query)
-    scored: list[dict[str, Any]] = []
+    scored_hits: list[tuple[float, str, ParsedBranch, ParsedLeaf]] = []
 
     for parsed_branch in scan["branches"]:
-        if branch_filter is not None and parsed_branch.branch != branch_filter:
-            continue
         for leaf in parsed_branch.leaves:
             if size_band is not None and leaf.size_band != size_band:
                 continue
@@ -354,18 +415,22 @@ def search_leaves(
                 continue
             if terms:
                 score += 3.0 * (matched_terms / len(terms))
-            item = leaf.to_dict()
-            item["file_sha256"] = parsed_branch.file_sha256
-            item["score"] = round(score, 4)
-            path_parts = [*leaf.section_path, leaf.heading]
-            item["title"] = f"{leaf.tree}/{leaf.branch} > {' / '.join(path_parts)}"
-            item["excerpt"] = leaf.raw_text
-            item["evidence"] = leaf_evidence_envelope(
-                config, leaf, parsed_branch.file_sha256, checked_at=checked_at
-            )
-            scored.append(item)
+            scored_hits.append((round(score, 4), leaf.leaf_id, parsed_branch, leaf))
 
-    scored.sort(key=lambda row: (-row["score"], row["leaf_id"]))
+    scored_hits.sort(key=lambda row: (-row[0], row[1]))
+    results: list[dict[str, Any]] = []
+    for score_val, _leaf_id, parsed_branch, leaf in scored_hits[:limit]:
+        item = leaf.to_dict()
+        item["file_sha256"] = parsed_branch.file_sha256
+        item["score"] = score_val
+        path_parts = [*leaf.section_path, leaf.heading]
+        item["title"] = f"{leaf.tree}/{leaf.branch} > {' / '.join(path_parts)}"
+        item["excerpt"] = _build_search_excerpt(leaf.raw_text, phrase, terms)
+        item["evidence"] = leaf_evidence_envelope(
+            config, leaf, parsed_branch.file_sha256, checked_at=checked_at
+        )
+        results.append(item)
+
     return {
         "schema_version": 1,
         "vault": config.id,
@@ -374,9 +439,9 @@ def search_leaves(
         "branch": branch_filter,
         "size_band": size_band,
         "speaking_rate_basis": speaking_rate_basis(cjk_cpm=cjk_cpm, en_wpm=en_wpm),
-        "total_matches": len(scored),
-        "returned_count": min(limit, len(scored)),
-        "results": scored[:limit],
+        "total_matches": len(scored_hits),
+        "returned_count": len(results),
+        "results": results,
     }
 
 
@@ -443,7 +508,7 @@ def check_forest(
 ) -> dict[str, Any]:
     """Run non-blocking SRP size-band and structural health checks across the Forest."""
     del registry
-    scan = _scan_forest(config, tree=tree, cjk_cpm=cjk_cpm, en_wpm=en_wpm)
+    scan = _scan_forest(config, tree=tree, cjk_cpm=cjk_cpm, en_wpm=en_wpm, include_lint=True)
     all_leaves = [leaf for branch in scan["branches"] for leaf in branch.leaves]
     findings = [
         *scan["findings"],
@@ -522,11 +587,9 @@ def assemble_leaves(
     if output_format not in {"markdown", "json"}:
         raise ValueError("output_format must be 'markdown' or 'json'")
 
-    scan = _scan_forest(config, cjk_cpm=cjk_cpm, en_wpm=en_wpm)
-    checked_at = scan["checked_at"]
-    by_branch: dict[tuple[str, str], ParsedBranch] = {
-        (branch.tree, branch.branch): branch for branch in scan["branches"]
-    }
+    checked_at = utc_now_iso()
+    branch_cache: dict[tuple[str, str], ParsedBranch | None] = {}
+    case_insensitive_fs = os.name == "nt"
 
     selected: list[dict[str, Any]] = []
     md_blocks: list[str] = []
@@ -536,7 +599,27 @@ def assemble_leaves(
 
     for selector in leaf_ids:
         tree_name, branch_stem, heading, occurrence = parse_leaf_selector(selector)
-        parsed_branch = by_branch.get((tree_name, branch_stem))
+        cache_key = (
+            (tree_name.casefold(), branch_stem.casefold())
+            if case_insensitive_fs
+            else (tree_name, branch_stem)
+        )
+        if cache_key not in branch_cache:
+            try:
+                found_branch = next(
+                    iter_vault_branches(
+                        config.root_path,
+                        tree=tree_name,
+                        branch=branch_stem,
+                        cjk_cpm=cjk_cpm,
+                        en_wpm=en_wpm,
+                    ),
+                    None,
+                )
+            except FileNotFoundError:
+                found_branch = None
+            branch_cache[cache_key] = found_branch
+        parsed_branch = branch_cache[cache_key]
         if parsed_branch is None:
             raise ValueError(f"Forest branch not found for leaf {selector!r}")
         leaf = select_leaf(parsed_branch, heading, occurrence)
@@ -1387,70 +1470,72 @@ def sync_moc(
     committed_any = False
     changed_count = 0
     up_to_date_count = 0
-
-    for item in planned_items:
-        target = item["target"]
-        rel_path = item["rel_path"]
-        missing_items = item["missing_items"]
-        plan = item["plan"]
-        if plan is None:
-            up_to_date_count += 1
-            results.append(
-                {
-                    "scope": target["scope"],
-                    "tree": target["tree"],
-                    "relative_path": rel_path,
-                    "status": "up_to_date",
-                    "action": None,
-                    "committed": False,
-                    "missing_items": missing_items,
-                }
-            )
-            continue
-
-        changed_count += 1
-        if preview:
-            results.append(
-                {
-                    "scope": target["scope"],
-                    "tree": target["tree"],
-                    "relative_path": rel_path,
-                    "status": "preview",
-                    "action": plan.action,
-                    "committed": False,
-                    "missing_items": missing_items,
-                    "plan_id": plan.plan_id,
-                    "plan": plan_summary(plan),
-                }
-            )
-        else:
-            mutation = commit_capture_plan(config.root_path, state_dir, plan)
-            committed_any = True
-            results.append(
-                {
-                    "scope": target["scope"],
-                    "tree": target["tree"],
-                    "relative_path": rel_path,
-                    "status": mutation.status,
-                    "action": mutation.action,
-                    "committed": True,
-                    "missing_items": missing_items,
-                    "plan_id": plan.plan_id,
-                    "mutation": mutation.to_dict(),
-                }
-            )
-
     sync_result: dict[str, Any] | None = None
     index_error: str | None = None
+
+    try:
+        for item in planned_items:
+            target = item["target"]
+            rel_path = item["rel_path"]
+            missing_items = item["missing_items"]
+            plan = item["plan"]
+            if plan is None:
+                up_to_date_count += 1
+                results.append(
+                    {
+                        "scope": target["scope"],
+                        "tree": target["tree"],
+                        "relative_path": rel_path,
+                        "status": "up_to_date",
+                        "action": None,
+                        "committed": False,
+                        "missing_items": missing_items,
+                    }
+                )
+                continue
+
+            changed_count += 1
+            if preview:
+                results.append(
+                    {
+                        "scope": target["scope"],
+                        "tree": target["tree"],
+                        "relative_path": rel_path,
+                        "status": "preview",
+                        "action": plan.action,
+                        "committed": False,
+                        "missing_items": missing_items,
+                        "plan_id": plan.plan_id,
+                        "plan": plan_summary(plan),
+                    }
+                )
+            else:
+                mutation = commit_capture_plan(config.root_path, state_dir, plan)
+                committed_any = True
+                results.append(
+                    {
+                        "scope": target["scope"],
+                        "tree": target["tree"],
+                        "relative_path": rel_path,
+                        "status": mutation.status,
+                        "action": mutation.action,
+                        "committed": True,
+                        "missing_items": missing_items,
+                        "plan_id": plan.plan_id,
+                        "mutation": mutation.to_dict(),
+                    }
+                )
+    finally:
+        if not preview and committed_any:
+            try:
+                sync_result = vault_service.sync_vault(registry, registry.resolve(config.id))
+            except (OSError, ValueError, RuntimeError) as exc:
+                index_error = str(exc)
+
     if preview:
         overall_status = "preview" if changed_count else "up_to_date"
     elif committed_any:
-        try:
-            sync_result = vault_service.sync_vault(registry, registry.resolve(config.id))
-            overall_status = "success"
-        except (OSError, ValueError, RuntimeError) as exc:
-            overall_status = "applied_pending_index"
-            index_error = str(exc)
+        overall_status = "applied_pending_index" if index_error is not None else "success"
     else:
         overall_status = "up_to_date"
 

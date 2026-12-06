@@ -3,53 +3,58 @@
 from __future__ import annotations
 
 import argparse
-import json
-import sys
-from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from forest_audit import DEFAULT_MIN_SIMILARITY, DEFAULT_TOP_REFURBISH
-from forest_intake import DEFAULT_MAX_BATCH_FILES, DEFAULT_MAX_CHUNK_CHARS
-from forest_parser import DEFAULT_CJK_CPM, DEFAULT_EN_WPM
-from forest_scan import DEFAULT_SCAN_MAX_FILES, format_scan_report
-from forest_service import (
-    add_branch,
-    add_leaf,
-    add_leaves,
-    assemble_leaves,
-    attach_asset,
-    audit_forest,
-    check_forest,
-    ingest_materials_for_vault,
-    init_tree,
-    ledger_find,
-    ledger_list,
-    ledger_record,
-    list_branches,
-    list_leaves,
-    list_trees,
-    replace_leaf,
-    scan_sources_for_vault,
-    search_leaves,
-    split_leaf,
-    suggest_placement,
-    sync_moc,
-)
-from registry import VaultConfig, VaultRegistry
-from secure_io import secure_read_bytes
+if TYPE_CHECKING:
+    from registry import VaultConfig, VaultRegistry
+
+_DEFAULT_MIN_SIMILARITY = 0.38
+_DEFAULT_TOP_REFURBISH = 15
+_DEFAULT_MAX_BATCH_FILES = 50
+_DEFAULT_MAX_CHUNK_CHARS = 12000
+_DEFAULT_CJK_CPM = 300
+_DEFAULT_EN_WPM = 150
+_DEFAULT_SCAN_MAX_FILES = 2000
+
+
+def _format_duration(seconds: float) -> str:
+    """Format speaking duration cleanly across seconds, minutes, and hours."""
+    s = max(0.0, float(seconds))
+    if s < 120.0:
+        return f"~{s:.1f}s"
+    if s < 3600.0:
+        return f"~{s / 60.0:.1f}m ({s:.0f}s)"
+    hours, rem = divmod(int(s), 3600)
+    minutes = rem // 60
+    return f"~{hours}h{minutes:02d}m ({s:.0f}s)"
+
+
+def _snippet_preview(text: str, max_chars: int = 120) -> str:
+    """Collapse whitespace and truncate a leaf preview to at most `max_chars`."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= max_chars:
+        return collapsed
+    return collapsed[: max_chars - 3].rstrip() + "..."
 
 
 def _load_text_arg(raw_value: str) -> str:
     """Read inline text, `@path` UTF-8 file, or `-` stdin."""
     if raw_value == "-":
+        import sys
+
         return sys.stdin.read()
     if raw_value.startswith("@") and len(raw_value) > 1:
+        from pathlib import Path
+        from secure_io import secure_read_bytes
+
         path = Path(raw_value[1:]).expanduser().absolute()
         return secure_read_bytes(path.parent, path.name).decode("utf-8-sig")
     return raw_value
 
 
 def _load_leaves_spec(raw_value: str) -> list[dict[str, Any]]:
+    import json
+
     raw = _load_text_arg(raw_value)
     parsed = json.loads(raw)
     if not isinstance(parsed, list) or not parsed:
@@ -72,6 +77,8 @@ def _load_leaves_spec(raw_value: str) -> list[dict[str, Any]]:
 
 def _load_split_parts(args: argparse.Namespace) -> list[tuple[str, str]]:
     if getattr(args, "into_json", None):
+        import json
+
         raw = _load_text_arg(args.into_json)
         parsed = json.loads(raw)
         if not isinstance(parsed, list) or len(parsed) < 2:
@@ -100,8 +107,8 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     fsub = forest.add_subparsers(dest="forest_command", required=True)
 
     def _add_rate_args(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--cjk-cpm", type=int, default=DEFAULT_CJK_CPM)
-        parser.add_argument("--en-wpm", type=int, default=DEFAULT_EN_WPM)
+        parser.add_argument("--cjk-cpm", type=int, default=_DEFAULT_CJK_CPM)
+        parser.add_argument("--en-wpm", type=int, default=_DEFAULT_EN_WPM)
 
     p_trees = fsub.add_parser("trees", help="List topic trees under 200_Area (folders with type: branch)")
     p_trees.add_argument("--vault")
@@ -145,8 +152,8 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     )
     p_audit.add_argument("--vault")
     p_audit.add_argument("--tree")
-    p_audit.add_argument("--min-similarity", type=float, default=DEFAULT_MIN_SIMILARITY)
-    p_audit.add_argument("--top", type=int, default=DEFAULT_TOP_REFURBISH)
+    p_audit.add_argument("--min-similarity", type=float, default=_DEFAULT_MIN_SIMILARITY)
+    p_audit.add_argument("--top", type=int, default=_DEFAULT_TOP_REFURBISH)
     _add_rate_args(p_audit)
     p_audit.add_argument("--json", action="store_true")
 
@@ -270,7 +277,7 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
         dest="exclude_dirs",
         help="Directory name to exclude (case-insensitive, repeatable)",
     )
-    p_scan.add_argument("--max-files", type=int, default=DEFAULT_SCAN_MAX_FILES)
+    p_scan.add_argument("--max-files", type=int, default=_DEFAULT_SCAN_MAX_FILES)
     p_scan.add_argument("--max-depth", type=int, default=None)
     p_scan.add_argument(
         "--hash-local",
@@ -290,8 +297,8 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     )
     p_ingest.add_argument("paths", nargs="+", help="One or more local files or directories to ingest")
     p_ingest.add_argument("--vault")
-    p_ingest.add_argument("--max-chunk-chars", type=int, default=DEFAULT_MAX_CHUNK_CHARS)
-    p_ingest.add_argument("--max-files", type=int, default=DEFAULT_MAX_BATCH_FILES)
+    p_ingest.add_argument("--max-chunk-chars", type=int, default=_DEFAULT_MAX_CHUNK_CHARS)
+    p_ingest.add_argument("--max-files", type=int, default=_DEFAULT_MAX_BATCH_FILES)
     p_ingest.add_argument("--ocr", action="store_true")
     p_ingest.add_argument("--xberg", default=None, help="Optional path to xberg OCR binary")
     p_ingest.add_argument("--officecli", default=None, help="Optional path to officecli binary")
@@ -380,6 +387,9 @@ def run_forest_command(
 ) -> int:
     cmd = args.forest_command
     if cmd == "scan":
+        from forest_scan import format_scan_report
+        from forest_service import scan_sources_for_vault
+
         vault_ref = config if config is not None else getattr(args, "vault", None)
         res = scan_sources_for_vault(
             registry,
@@ -397,27 +407,42 @@ def run_forest_command(
     if config is None:
         config = registry.resolve(getattr(args, "vault", None))
     if cmd == "trees":
+        from forest_service import list_trees
+
         res = list_trees(registry, config, cjk_cpm=args.cjk_cpm, en_wpm=args.en_wpm)
         lines = [
             f"{t['tree']} ({t['branch_count']} branches, {t['unmigrated_note_count']} unmigrated, "
-            f"{t['leaf_count']} leaves, ~{t['total_duration_sec']}s)"
+            f"{t['leaf_count']} leaves, {_format_duration(t['total_duration_sec'])})"
             for t in res["trees"]
         ]
+        if res["trees"]:
+            total_branches = sum(t["branch_count"] for t in res["trees"])
+            total_leaves = sum(t["leaf_count"] for t in res["trees"])
+            total_duration = sum(float(t["total_duration_sec"]) for t in res["trees"])
+            lines.append(
+                f"Total: {len(res['trees'])} trees, {total_branches} branches, "
+                f"{total_leaves} leaves ({_format_duration(total_duration)})"
+            )
         emit(res, json_output=args.json, message="\n".join(lines) or "(no Forest trees found)")
         return 0
 
     if cmd == "branches":
+        from forest_service import list_branches
+
         res = list_branches(
             registry, config, tree=args.tree, cjk_cpm=args.cjk_cpm, en_wpm=args.en_wpm
         )
         lines = [
-            f"{b['tree']}/{b['branch']}.md ({b['leaf_count']} leaves, ~{b['total_duration_sec']}s)"
+            f"{b['tree']}/{b['branch']}.md ({b['leaf_count']} leaves, "
+            f"{_format_duration(b['total_duration_sec'])})"
             for b in res["branches"]
         ]
         emit(res, json_output=args.json, message="\n".join(lines) or "(no branches found)")
         return 0
 
     if cmd == "leaves":
+        from forest_service import list_leaves
+
         res = list_leaves(
             registry,
             config,
@@ -435,6 +460,8 @@ def run_forest_command(
         return 0
 
     if cmd == "search":
+        from forest_service import search_leaves
+
         res = search_leaves(
             registry,
             config,
@@ -446,14 +473,24 @@ def run_forest_command(
             cjk_cpm=args.cjk_cpm,
             en_wpm=args.en_wpm,
         )
-        lines = [
-            f"[{item['score']}] [{item['size_band']}:{item['duration_sec']}s] {item['leaf_id']}"
-            for item in res["results"]
-        ]
-        emit(res, json_output=args.json, message="\n".join(lines) or "(no matching leaves)")
+        if res["results"]:
+            lines = [f"Matches: showing {res['returned_count']} of {res['total_matches']}"]
+            for item in res["results"]:
+                lines.append(
+                    f"[{item['score']}] [{item['size_band']}:{item['duration_sec']}s] {item['leaf_id']}"
+                )
+                preview = _snippet_preview(str(item.get("body") or item.get("excerpt") or ""))
+                if preview:
+                    lines.append(f"  {preview}")
+            msg = "\n".join(lines)
+        else:
+            msg = "(no matching leaves)"
+        emit(res, json_output=args.json, message=msg)
         return 0
 
     if cmd == "check":
+        from forest_service import check_forest
+
         res = check_forest(
             registry, config, tree=args.tree, cjk_cpm=args.cjk_cpm, en_wpm=args.en_wpm
         )
@@ -474,6 +511,8 @@ def run_forest_command(
         return 0
 
     if cmd == "audit":
+        from forest_service import audit_forest
+
         res = audit_forest(
             registry,
             config,
@@ -518,6 +557,8 @@ def run_forest_command(
         return 0
 
     if cmd == "assemble":
+        from forest_service import assemble_leaves
+
         res = assemble_leaves(
             registry,
             config,
@@ -528,7 +569,7 @@ def run_forest_command(
             en_wpm=args.en_wpm,
         )
         if args.json or args.output_format == "json":
-            print(json.dumps(res, ensure_ascii=False, indent=2))
+            emit(res, json_output=True)
         else:
             header = (
                 f"<!-- Ephemeral assembly: {res['leaf_count']} leaves, "
@@ -538,11 +579,15 @@ def run_forest_command(
         return 0
 
     if cmd == "init-tree":
+        from forest_service import init_tree
+
         res = init_tree(registry, config, args.name, preview=args.preview)
         emit(res, json_output=args.json, message=res.get("message"))
         return 0
 
     if cmd == "add-branch":
+        from forest_service import add_branch
+
         body = _load_text_arg(args.body) if args.body else ""
         res = add_branch(
             registry,
@@ -562,6 +607,8 @@ def run_forest_command(
         return 2 if res.get("status") == "applied_pending_index" else 0
 
     if cmd == "add-leaf":
+        from forest_service import add_leaf
+
         body = _load_text_arg(args.body)
         res = add_leaf(
             registry,
@@ -583,6 +630,8 @@ def run_forest_command(
         return 2 if res.get("status") == "applied_pending_index" else 0
 
     if cmd == "add-leaves":
+        from forest_service import add_leaves
+
         leaves_spec = _load_leaves_spec(args.spec)
         res = add_leaves(
             registry,
@@ -600,6 +649,8 @@ def run_forest_command(
         return 2 if res.get("status") == "applied_pending_index" else 0
 
     if cmd == "replace-leaf":
+        from forest_service import replace_leaf
+
         body = _load_text_arg(args.body)
         res = replace_leaf(
             registry,
@@ -617,6 +668,8 @@ def run_forest_command(
         return 2 if res.get("status") == "applied_pending_index" else 0
 
     if cmd == "split-leaf":
+        from forest_service import split_leaf
+
         parts = _load_split_parts(args)
         res = split_leaf(
             registry,
@@ -633,6 +686,8 @@ def run_forest_command(
         return 2 if res.get("status") == "applied_pending_index" else 0
 
     if cmd == "ingest":
+        from forest_service import ingest_materials_for_vault
+
         res = ingest_materials_for_vault(
             registry,
             args.paths,
@@ -693,6 +748,8 @@ def run_forest_command(
         return 0
 
     if cmd == "suggest":
+        from forest_service import suggest_placement
+
         if (args.query is None or not str(args.query).strip()) and not args.source_path:
             raise ValueError("Provide a query or --file <path> for `forest suggest`")
         res = suggest_placement(
@@ -709,22 +766,23 @@ def run_forest_command(
         ]
         if res["candidate_trees"]:
             trees_str = ", ".join(
-                f"{t['tree']} ({t['score']})" for t in res["candidate_trees"]
+                f"{t['tree']} ({float(t['score']):.1f})" for t in res["candidate_trees"]
             )
             lines.append(f"Trees: {trees_str}")
         if res["candidate_branches"]:
-            branches_str = ", ".join(
-                f"{b['tree']}/{b['branch']} ({b['score']})" for b in res["candidate_branches"]
-            )
-            lines.append(f"Branches: {branches_str}")
+            lines.append("Branches:")
+            for b in res["candidate_branches"]:
+                lines.append(f"  - {b['tree']}/{b['branch']} ({float(b['score']):.1f})")
         if res["overlapping_leaves"]:
             lines.append("Overlapping leaves:")
             for leaf in res["overlapping_leaves"][:5]:
-                lines.append(f"  - [{leaf['score']}] {leaf['leaf_id']}")
+                lines.append(f"  - [{float(leaf['score']):.1f}] {leaf['leaf_id']}")
         emit(res, json_output=args.json, message="\n".join(lines))
         return 0
 
     if cmd == "attach":
+        from forest_service import attach_asset
+
         res = attach_asset(
             registry,
             args.path,
@@ -740,6 +798,8 @@ def run_forest_command(
 
     if cmd == "moc":
         if args.moc_command == "sync":
+            from forest_service import sync_moc
+
             res = sync_moc(
                 registry,
                 config,
@@ -755,6 +815,8 @@ def run_forest_command(
     if cmd == "ledger":
         lcmd = args.ledger_command
         if lcmd == "list":
+            from forest_service import ledger_list
+
             res = ledger_list(
                 registry,
                 vault_ref=config,
@@ -770,6 +832,8 @@ def run_forest_command(
             return 0
 
         if lcmd == "find":
+            from forest_service import ledger_find
+
             res = ledger_find(
                 registry,
                 vault_ref=config,
@@ -795,6 +859,8 @@ def run_forest_command(
             return 0
 
         if lcmd == "record":
+            from forest_service import ledger_record
+
             res = ledger_record(
                 registry,
                 vault_ref=config,

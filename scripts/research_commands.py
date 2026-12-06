@@ -1,12 +1,8 @@
 """Unified KnowledgeRouter research CLI with optional state-registered libraries."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
-
-from research_sources import extract_evidence, inspect_office_doc, mirror_documents, source_bytes
-from research_tools import search_literature, synthesize, verify_manuscript
 
 
 def add_research_commands(sub):
@@ -101,6 +97,8 @@ def _resolve_library_and_mirror(args) -> tuple[Path, Any | None]:
 
 
 def run_research_command(args):
+    import json
+
     operation = args.research_command
     if operation == 'attach':
         from registry import VaultRegistry
@@ -118,6 +116,7 @@ def run_research_command(args):
         registry = VaultRegistry(getattr(args, 'state_root', None))
         result = {'libraries': [item.to_dict() for item in registry.list_research()]}
     elif operation == 'mirror':
+        from research_sources import mirror_documents
         mirror_dir, config = _resolve_library_and_mirror(args)
         sources = args.sources
         if not sources:
@@ -137,6 +136,8 @@ def run_research_command(args):
         else:
             result = sync_index(mirror_dir, rebuild=args.rebuild)
     elif operation == 'search':
+        from research_sources import source_bytes
+        from research_tools import search_literature
         mirror_dir, config = _resolve_library_and_mirror(args)
         terms = json.loads(source_bytes(args.terms_file).decode('utf-8')) if args.terms_file else None
         command = json.loads(args.qmd_command_json) if args.qmd_command_json else None
@@ -156,6 +157,7 @@ def run_research_command(args):
                 raise ValueError('A chunk_id already specifies its exact locator/range')
             result = extract_chunk(mirror_dir, args.doc)
         else:
+            from research_sources import extract_evidence
             result = extract_evidence(mirror_dir, args.doc, page=args.page,
                                       locator=args.locator, keyword=args.keyword,
                                       max_chars=args.max_chars)
@@ -165,6 +167,8 @@ def run_research_command(args):
         result = expand_research(mirror_dir, args.chunk_id, before=args.before, after=args.after,
                                  max_chars=args.max_chars)
     elif operation == 'synthesize':
+        from research_sources import source_bytes
+        from research_tools import synthesize
         mirror_dir, _ = _resolve_library_and_mirror(args)
         cards = json.loads(source_bytes(args.evidence_file).decode('utf-8'))
         result = synthesize(args.claim, cards, mirror_dir)
@@ -172,9 +176,14 @@ def run_research_command(args):
             print(result['markdown'])
             return 0
     elif args.office_command == 'inspect':
+        from research_sources import inspect_office_doc
         result = {'nodes': inspect_office_doc(args.file, args.officecli)}
     else:
+        from research_tools import verify_manuscript
         mirror_dir, _ = _resolve_library_and_mirror(args)
         result = verify_manuscript(args.file, mirror_dir, limit=args.limit, officecli=args.officecli)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if getattr(args, 'compact', False):
+        print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     return 2 if result.get('incomplete') else 0

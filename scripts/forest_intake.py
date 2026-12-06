@@ -19,7 +19,6 @@ import stat
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import closing
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -36,15 +35,16 @@ from forest_parser import (
     iter_cjk_bigrams,
     iter_vault_branches,
     parse_frontmatter,
+    update_fence_state,
     validate_tree_name,
 )
 from registry import default_state_root
-from research_sources import parse_document as _research_parse_document
 from secure_io import (
     SecureParent,
     ensure_directory_tree,
     is_link_or_reparse,
     is_reparse,
+    is_unsafe_link_or_reparse,
     secure_read_source_bytes,
     utc_now_iso,
 )
@@ -64,11 +64,17 @@ SUPPORTED_INTAKE_EXTENSIONS = frozenset(
 )
 
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][\w+.-]*://")
-_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _ALL_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)\s*$")
 _INVALID_SEGMENT_CHARS = set('<>:"/\\|?*')
 _PUA_GLYPH_RE = re.compile(r"[\ue000-\uf8ff]")
 _MATH_SYMBOL_RE = re.compile(r"[∑∫∬∭∮√∛∜≈≠≤≥∞∂∇∈∉⊂⊃∪∩∀∃⇒⇔±×÷αβγδεζηθλμνξπρστυφχψω]")
+
+
+def _research_parse_document(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Lazy wrapper around `research_sources.parse_document` for Office / OCR PDF fallback."""
+    from research_sources import parse_document
+
+    return parse_document(*args, **kwargs)
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -88,26 +94,36 @@ def _resolve_local_entry(source_path: str | Path, *, _file_only: bool = False) -
     if ".." in candidate.parts:
         raise ValueError(f"Path traversal is not allowed in source path: {raw!r}")
 
-    ads_tail = raw[2:] if os.name == "nt" and len(raw) >= 2 and raw[1] == ":" else raw
+    has_drive_prefix = (
+        os.name == "nt"
+        and len(raw) >= 3
+        and raw[0].isalpha()
+        and raw[1] == ":"
+        and raw[2] in ("\\", "/")
+    )
+    ads_tail = raw[2:] if has_drive_prefix else raw
     if ":" in ads_tail:
         raise ValueError(f"Alternate data streams / invalid colons are not allowed: {raw!r}")
 
     expanded = candidate.expanduser().absolute()
-    if not expanded.exists() and not expanded.is_symlink():
+    try:
+        root_info = os.lstat(expanded)
+    except FileNotFoundError:
         kind = "file" if _file_only else "path"
-        raise FileNotFoundError(f"Source {kind} not found: {source_path}")
+        raise FileNotFoundError(f"Source {kind} not found: {source_path}") from None
 
     for part in reversed([expanded, *expanded.parents]):
-        if part.exists() or part.is_symlink():
-            if is_link_or_reparse(part):
-                raise ValueError(f"Linked or reparse source paths are refused: {part}")
+        try:
+            part_info = os.lstat(part)
+        except OSError:
+            continue
+        if is_unsafe_link_or_reparse(part_info):
+            raise ValueError(f"Linked or reparse source paths are refused: {part}")
 
-    resolved = expanded.resolve(strict=True)
-    if not _file_only:
-        info = resolved.lstat()
-        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
-            raise ValueError(f"Source path must be a regular file or directory: {resolved}")
-    return resolved
+    if not _file_only and not (stat.S_ISREG(root_info.st_mode) or stat.S_ISDIR(root_info.st_mode)):
+        raise ValueError(f"Source path must be a regular file or directory: {expanded}")
+
+    return expanded.resolve(strict=True)
 
 
 def _resolve_local_source(source_path: str | Path) -> Path:
@@ -151,19 +167,12 @@ def _extract_markdown_outline_and_units(
     """Extract heading outline and heading-delimited section units from Markdown text."""
     lines = text.splitlines()
     headings: list[tuple[int, int, str]] = []
-    in_fence: str | None = None
+    fence_state: tuple[str, int] | None = None
 
     for idx in range(body_start_idx, len(lines)):
         line = lines[idx]
-        fence_match = _FENCE_RE.match(line)
-        if fence_match:
-            marker = fence_match.group(1)
-            if in_fence is None:
-                in_fence = marker[0]
-            elif marker[0] == in_fence:
-                in_fence = None
-            continue
-        if in_fence is not None:
+        fence_state, is_fence = update_fence_state(line, fence_state)
+        if is_fence or fence_state is not None:
             continue
         heading_match = _ALL_HEADING_RE.match(line)
         if heading_match:
@@ -254,114 +263,126 @@ def _extract_plain_text_units(text: str) -> list[dict[str, Any]]:
     return units
 
 
-class _HTMLDocumentParser(HTMLParser):
-    """Stdlib HTML extractor preserving paragraph breaks, title, and h1-h6 outline."""
+def _parse_html_document(text: str) -> tuple[str, list[dict[str, Any]], list[tuple[str, str]]]:
+    """Lazily import `html.parser` and extract `(title, outline, blocks)` from HTML."""
+    from html.parser import HTMLParser
 
-    _IGNORED_TAGS = frozenset({"script", "style", "noscript"})
-    _BLOCK_TAGS = frozenset(
-        {
-            "p",
-            "div",
-            "section",
-            "article",
-            "main",
-            "header",
-            "footer",
-            "li",
-            "tr",
-            "blockquote",
-            "pre",
-            "br",
-            "hr",
-            "h1",
-            "h2",
-            "h3",
-            "h4",
-            "h5",
-            "h6",
-        }
-    )
+    class _HTMLDocumentParser(HTMLParser):
+        """Stdlib HTML extractor preserving paragraph breaks, title, and h1-h6 outline."""
 
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self._ignored_depth = 0
-        self._in_title = False
-        self._heading_level: int | None = None
-        self._heading_buf: list[str] = []
-        self._title_buf: list[str] = []
-        self._current_block: list[str] = []
-        self.blocks: list[tuple[str, str]] = []
-        self.outline: list[dict[str, Any]] = []
-        self._active_heading = ""
+        _IGNORED_TAGS = frozenset({"script", "style", "noscript"})
+        _BLOCK_TAGS = frozenset(
+            {
+                "p",
+                "div",
+                "section",
+                "article",
+                "main",
+                "header",
+                "footer",
+                "li",
+                "tr",
+                "blockquote",
+                "pre",
+                "br",
+                "hr",
+                "h1",
+                "h2",
+                "h3",
+                "h4",
+                "h5",
+                "h6",
+            }
+        )
 
-    def _flush_block(self) -> None:
-        raw = " ".join(part.strip() for part in self._current_block if part.strip())
-        cleaned = re.sub(r"\s+", " ", raw).strip()
-        if cleaned:
-            self.blocks.append((self._active_heading, cleaned))
-        self._current_block = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        del attrs
-        lowered = tag.lower()
-        if lowered in self._IGNORED_TAGS:
-            self._ignored_depth += 1
-            return
-        if self._ignored_depth:
-            return
-        if lowered == "title":
-            self._in_title = True
-        elif lowered in {"h1", "h2", "h3", "h4", "h5", "h6"}:
-            self._flush_block()
-            self._heading_level = int(lowered[1])
-            self._heading_buf = []
-        elif lowered in self._BLOCK_TAGS:
-            self._flush_block()
-
-    def handle_endtag(self, tag: str) -> None:
-        lowered = tag.lower()
-        if lowered in self._IGNORED_TAGS:
-            self._ignored_depth = max(0, self._ignored_depth - 1)
-            return
-        if self._ignored_depth:
-            return
-        if lowered == "title":
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self._ignored_depth = 0
             self._in_title = False
-        elif lowered in {"h1", "h2", "h3", "h4", "h5", "h6"} and self._heading_level is not None:
-            heading_text = re.sub(r"\s+", " ", "".join(self._heading_buf)).strip()
-            if heading_text:
-                self.outline.append(
-                    {
-                        "level": self._heading_level,
-                        "heading": heading_text,
-                        "line": len(self.blocks) + 1,
-                    }
-                )
-                self._active_heading = heading_text
-                self.blocks.append((heading_text, f"{'#' * self._heading_level} {heading_text}"))
-            self._heading_level = None
-            self._heading_buf = []
-        elif lowered in self._BLOCK_TAGS:
+            self._heading_level: int | None = None
+            self._heading_buf: list[str] = []
+            self._title_buf: list[str] = []
+            self._current_block: list[str] = []
+            self.blocks: list[tuple[str, str]] = []
+            self.outline: list[dict[str, Any]] = []
+            self._active_heading = ""
+
+        def _flush_block(self) -> None:
+            raw = " ".join(part.strip() for part in self._current_block if part.strip())
+            cleaned = re.sub(r"\s+", " ", raw).strip()
+            if cleaned:
+                self.blocks.append((self._active_heading, cleaned))
+            self._current_block = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            del attrs
+            lowered = tag.lower()
+            if lowered in self._IGNORED_TAGS:
+                self._ignored_depth += 1
+                return
+            if self._ignored_depth:
+                return
+            if lowered == "title":
+                self._in_title = True
+            elif lowered in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                self._flush_block()
+                self._heading_level = int(lowered[1])
+                self._heading_buf = []
+            elif lowered in self._BLOCK_TAGS:
+                self._flush_block()
+
+        def handle_endtag(self, tag: str) -> None:
+            lowered = tag.lower()
+            if lowered in self._IGNORED_TAGS:
+                self._ignored_depth = max(0, self._ignored_depth - 1)
+                return
+            if self._ignored_depth:
+                return
+            if lowered == "title":
+                self._in_title = False
+            elif (
+                lowered in {"h1", "h2", "h3", "h4", "h5", "h6"}
+                and self._heading_level is not None
+            ):
+                heading_text = re.sub(r"\s+", " ", "".join(self._heading_buf)).strip()
+                if heading_text:
+                    self.outline.append(
+                        {
+                            "level": self._heading_level,
+                            "heading": heading_text,
+                            "line": len(self.blocks) + 1,
+                        }
+                    )
+                    self._active_heading = heading_text
+                    self.blocks.append((heading_text, f"{'#' * self._heading_level} {heading_text}"))
+                self._heading_level = None
+                self._heading_buf = []
+            elif lowered in self._BLOCK_TAGS:
+                self._flush_block()
+
+        def handle_data(self, data: str) -> None:
+            if self._ignored_depth or not data:
+                return
+            if self._in_title:
+                self._title_buf.append(data)
+                return
+            if self._heading_level is not None:
+                self._heading_buf.append(data)
+                return
+            if data.strip():
+                self._current_block.append(data)
+
+        @property
+        def title(self) -> str:
+            return re.sub(r"\s+", " ", "".join(self._title_buf)).strip()
+
+        def finish(self) -> None:
             self._flush_block()
 
-    def handle_data(self, data: str) -> None:
-        if self._ignored_depth or not data:
-            return
-        if self._in_title:
-            self._title_buf.append(data)
-            return
-        if self._heading_level is not None:
-            self._heading_buf.append(data)
-            return
-        if data.strip():
-            self._current_block.append(data)
-
-    @property
-    def title(self) -> str:
-        return re.sub(r"\s+", " ", "".join(self._title_buf)).strip()
-
-    def finish(self) -> None:
-        self._flush_block()
+    html_parser = _HTMLDocumentParser()
+    html_parser.feed(text)
+    html_parser.finish()
+    return html_parser.title, html_parser.outline, html_parser.blocks
 
 
 def _import_fitz() -> Any | None:
@@ -818,15 +839,12 @@ def ingest_material(
     elif ext in {".html", ".htm"}:
         text, detected_encoding = _decode_text_smart(raw_bytes)
         parser_name = "html.parser"
-        html_parser = _HTMLDocumentParser()
-        html_parser.feed(text)
-        html_parser.finish()
-        outline = html_parser.outline
-        if html_parser.title:
-            title_hint = html_parser.title
+        html_title, outline, html_blocks = _parse_html_document(text)
+        if html_title:
+            title_hint = html_title
         elif outline:
             title_hint = outline[0]["heading"]
-        for idx, (heading, block_text) in enumerate(html_parser.blocks, start=1):
+        for idx, (heading, block_text) in enumerate(html_blocks, start=1):
             units.append(
                 {
                     "locator_start": f"html:block:{idx}",
@@ -913,7 +931,11 @@ def _expand_supported_dir_files(root_dir: Path) -> list[Path]:
             if dirname.startswith("."):
                 continue
             sub = current_path / dirname
-            if is_link_or_reparse(sub):
+            try:
+                sub_info = os.lstat(sub)
+            except OSError:
+                continue
+            if is_unsafe_link_or_reparse(sub_info):
                 continue
             safe_dirs.append(dirname)
         dirnames[:] = safe_dirs
@@ -1012,10 +1034,11 @@ def _cluster_sources(
             tok_b = token_sets[idx_b]
             if not tok_b:
                 continue
-            union_size = len(tok_a | tok_b)
+            inter = len(tok_a & tok_b)
+            union_size = len(tok_a) + len(tok_b) - inter
             if union_size == 0:
                 continue
-            jaccard = len(tok_a & tok_b) / union_size
+            jaccard = inter / union_size
             if jaccard >= min_jaccard:
                 _union(idx_a, idx_b)
 
@@ -1982,14 +2005,17 @@ def _find_duplicate_asset_by_sha256(
 
     for current_dir, dirnames, filenames in os.walk(assets_root, followlinks=False):
         current_path = Path(current_dir)
-        dirnames[:] = sorted(
-            [
-                d
-                for d in dirnames
-                if not d.startswith(".") and not is_link_or_reparse(current_path / d)
-            ],
-            key=str.casefold,
-        )
+        safe_dirs: list[str] = []
+        for d in sorted(dirnames, key=str.casefold):
+            if d.startswith("."):
+                continue
+            try:
+                if is_link_or_reparse(current_path / d):
+                    continue
+            except OSError:
+                continue
+            safe_dirs.append(d)
+        dirnames[:] = safe_dirs
         for fname in sorted(filenames, key=str.casefold):
             if fname.startswith("."):
                 continue

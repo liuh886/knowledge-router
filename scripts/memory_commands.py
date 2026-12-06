@@ -3,19 +3,12 @@
 from __future__ import annotations
 
 import argparse
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
-from memory_service import (
-    append_contact_log,
-    append_inbox_stream,
-    drain_quick_capture_buffer,
-    triage_todos,
-    STREAMS,
-)
-from personal_review import personal_findings, stream_catalog
-from fts_indexer import scan_notes
-from registry import VaultConfig, VaultRegistry
-from triage_engine import ContactResolver, get_contact_detail, get_contact_radar
+if TYPE_CHECKING:
+    from registry import VaultConfig, VaultRegistry
+
+_STREAMS = ("todo", "memo", "idea", "biography", "investment")
 
 
 def add_memory_commands(sub: argparse._SubParsersAction) -> None:
@@ -88,7 +81,7 @@ def add_memory_commands(sub: argparse._SubParsersAction) -> None:
         if verb == "check":
             command.add_argument("--limit", type=int, default=30)
     append = stream_sub.add_parser("append", help="Record raw input, never promote or book it")
-    append.add_argument("type", choices=tuple(STREAMS))
+    append.add_argument("type", choices=_STREAMS)
     append.add_argument("text")
     append.add_argument("--vault")
     append.add_argument("--json", action="store_true")
@@ -109,12 +102,17 @@ def run_memory_command(
 ) -> int:
     if args.command == "streams":
         if args.streams_command == "list":
+            from personal_review import stream_catalog
+
             result = stream_catalog(config.root_path)
             emit(result, json_output=args.json, message="\n".join(
                 f"{r['type']}: {r['target_pattern']} ({r['status']})" for r in result["streams"]
             ))
             return 0
         if args.streams_command == "check":
+            from fts_indexer import scan_notes
+            from personal_review import personal_findings, stream_catalog
+
             if args.limit < 1:
                 raise ValueError("Limit must be positive")
             scan = scan_notes(config.root_path)
@@ -133,6 +131,8 @@ def run_memory_command(
                 [f"{r['code']}: {r['path']} — {r['reason']}" for r in result["items"]]
             ))
             return 2 if incomplete else 1 if findings else 0
+        from memory_service import append_inbox_stream
+
         result = append_inbox_stream(
             registry, config, args.type, args.text, preview=args.preview,
             idempotency_key=args.idempotency_key, tier=args.tier, event_date=args.event_date,
@@ -140,11 +140,15 @@ def run_memory_command(
         emit(result, json_output=args.json, message=result.get("message"))
         return 2 if result["status"] == "applied_pending_index" else 0
     if args.command == "triage":
+        from memory_service import triage_todos
+
         result = triage_todos(registry, config, year=args.year, commit=args.commit)
         emit(result, json_output=args.json, message=result["message"])
         return 2 if result["status"] == "applied_pending_index" else 0
     if args.command == "contact":
         if args.contact_command == "append":
+            from memory_service import append_contact_log
+
             res = append_contact_log(
                 registry,
                 config,
@@ -156,6 +160,8 @@ def run_memory_command(
             emit(res, json_output=args.json, message=res.get("message"))
             return 2 if res["status"] == "applied_pending_index" else 0
         if args.contact_command == "search":
+            from triage_engine import ContactResolver
+
             resolver = ContactResolver(config.root_path)
             entity, candidates = resolver.match_contact(args.query)
             if entity:
@@ -193,6 +199,8 @@ def run_memory_command(
             )
             return 1
         if args.contact_command == "radar":
+            from triage_engine import get_contact_radar
+
             radar = get_contact_radar(config.root_path, year=args.year)
             lines = [
                 f"🌐 人脉协同雷达 (共 {radar['total_contacts']} 位联系人，{radar['total_pending_tasks']} 项待办推进中)",
@@ -217,6 +225,8 @@ def run_memory_command(
             return 0
 
         if args.contact_command == "show":
+            from triage_engine import get_contact_detail
+
             detail = get_contact_detail(config.root_path, args.query, year=args.year)
             if detail["status"] != "success":
                 candidates = detail.get("candidates", [])
@@ -259,8 +269,12 @@ def run_memory_command(
 
     if args.command == "inbox":
         if args.inbox_command == "drain":
+            from memory_service import drain_quick_capture_buffer
+
             result = drain_quick_capture_buffer(registry, config, year=args.year)
         else:
+            from memory_service import append_inbox_stream
+
             result = append_inbox_stream(
                 registry,
                 config,

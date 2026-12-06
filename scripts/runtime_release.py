@@ -1,29 +1,24 @@
 """Content-addressed local release construction, verified selection and reversible activation."""
 from __future__ import annotations
 
-import argparse
-from datetime import UTC, datetime
-import hashlib
-import json
 import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
-import tempfile
-import tomllib
 
-from runtime_launcher import (
-    MANIFEST, descriptor_path, fingerprint, read_bytes, safe_path, selected_runtime, verify_release,
-)
-
+MANIFEST = 'RELEASE.json'
 DIRECTORIES = {'scripts', 'tests', 'references', 'docs', 'assets', 'integrations'}
 ROOT_FILES = {'README.md', 'SKILL.md', 'DESIGN.md', 'TASKS.md', 'EVALUATE.md',
               'pyproject.toml', 'LICENSE'}
 SUFFIXES = {'.py', '.md', '.json', '.ps1'}
 
 
+def verify_release(directory, *, expected=None):
+    from runtime_launcher import verify_release as _verify_release
+    return _verify_release(directory, expected=expected)
+
+
 def source_files(source):
+    from runtime_launcher import read_bytes, safe_path
     result = {}
     for name in sorted(ROOT_FILES):
         if (source / name).is_file():
@@ -47,13 +42,20 @@ def source_files(source):
 
 
 def _records(files):
+    import hashlib
     return {name: {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
             for name, data in files.items()}
 
 
 def build_release(source_root, release_root):
-    from research_sources import external_directory
+    from datetime import UTC, datetime
+    import json
+    import shutil
+    import tempfile
+    import tomllib
     from registry import FileLock
+    from research_sources import external_directory
+    from runtime_launcher import fingerprint, safe_path
     source = safe_path(source_root)
     target = safe_path(release_root, exists=False)
     if source == target or source in target.parents or target in source.parents:
@@ -95,7 +97,10 @@ def build_release(source_root, release_root):
 
 
 def activate_release(release, descriptor=None):
+    from datetime import UTC, datetime
+    import json
     from registry import FileLock, atomic_json_write
+    from runtime_launcher import descriptor_path, read_bytes, safe_path
     descriptor = safe_path(descriptor or descriptor_path())
     candidate = verify_release(release)
     with FileLock(descriptor.with_suffix('.runtime.lock')):
@@ -125,7 +130,10 @@ def activate_release(release, descriptor=None):
 
 
 def rollback_release(descriptor=None):
+    from datetime import UTC, datetime
+    import json
     from registry import FileLock, atomic_json_write
+    from runtime_launcher import descriptor_path, read_bytes, safe_path
     descriptor = safe_path(descriptor or descriptor_path())
     with FileLock(descriptor.with_suffix('.runtime.lock')):
         config = json.loads(read_bytes(descriptor))
@@ -154,6 +162,8 @@ def rollback_release(descriptor=None):
 
 
 def runtime_info(entry):
+    import tomllib
+    from runtime_launcher import fingerprint
     root = Path(entry).resolve().parent.parent
     if (root / MANIFEST).is_file():
         result = verify_release(root)
@@ -166,8 +176,10 @@ def runtime_info(entry):
 
 def install_launcher(entry, descriptor=None):
     """Publish a generated self-contained bootstrap; subsequent selection is descriptor-only."""
+    import hashlib
     from registry import atomic_text_write
     from research_sources import external_directory
+    from runtime_launcher import descriptor_path, read_bytes, safe_path, selected_runtime
     entry = safe_path(entry, exists=False)
     descriptor = safe_path(descriptor or descriptor_path())
     if entry.parent.parent / 'references/local_source.json' != descriptor:
@@ -183,10 +195,12 @@ def install_launcher(entry, descriptor=None):
 def dispatch_packaged(entry, *, packaged=False):
     """Console scripts use the same descriptor as shell/bridge; direct source remains explicit."""
     if packaged and not os.environ.get('KNOWLEDGE_ROUTER_SOURCE_MODE'):
+        from runtime_launcher import descriptor_path, selected_runtime
         descriptor = descriptor_path()
         if descriptor.is_file():
             selected, info = selected_runtime(descriptor)
             if info['mode'] == 'release' and selected.resolve() != Path(entry).resolve():
+                import subprocess
                 os.environ.setdefault('KNOWLEDGE_ROUTER_STATE_ROOT', info['state_root'])
                 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
                 return subprocess.run([sys.executable, '-B', str(selected), *sys.argv[1:]],
@@ -196,6 +210,7 @@ def dispatch_packaged(entry, *, packaged=False):
         verify_release(root)
         sys.dont_write_bytecode = True
     if sys.argv[1:] == ['--runtime-info']:
+        import json
         print(json.dumps(runtime_info(entry), ensure_ascii=False))
         return 0
     return None
@@ -220,6 +235,7 @@ def add_runtime_commands(sub):
 
 
 def run_runtime_command(args):
+    import json
     operation = args.runtime_command
     if operation == 'build':
         result = build_release(args.source_root, args.release_root)
@@ -232,13 +248,19 @@ def run_runtime_command(args):
     elif operation == 'rollback':
         result = rollback_release(args.descriptor)
     else:
+        from runtime_launcher import selected_runtime
         _, result = selected_runtime(args.descriptor)
     # File manifests can be explicitly inspected through RELEASE.json.
-    print(json.dumps({k: v for k, v in result.items() if k != 'files'}, ensure_ascii=False, indent=2))
+    payload = {k: v for k, v in result.items() if k != 'files'}
+    if getattr(args, 'compact', False):
+        print(json.dumps(payload, ensure_ascii=False, separators=(',', ':')))
+    else:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
 
 if __name__ == '__main__':
+    import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     add_runtime_commands(parser.add_subparsers(dest='command', required=True))
     try:

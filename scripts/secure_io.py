@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import time
+from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -18,6 +19,14 @@ IO_REPARSE_TAG_SYMLINK = 0xA000000C
 IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 _IO_REPARSE_TAG_CLOUD_BASE = 0x9000001A
 _IO_REPARSE_TAG_CLOUD_MASK = ~0x0000F000
+FILE_ATTRIBUTE_OFFLINE = 0x1000
+FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x40000
+FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x400000
+CLOUD_PLACEHOLDER_ATTR_MASK = (
+    FILE_ATTRIBUTE_OFFLINE
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+)
 
 
 def is_reparse(info: os.stat_result) -> bool:
@@ -27,6 +36,30 @@ def is_reparse(info: os.stat_result) -> bool:
 def is_cloud_reparse_tag(tag: int) -> bool:
     """Return True for Windows Cloud Files API reparse tags (IO_REPARSE_TAG_CLOUD..CLOUD_F)."""
     return bool(tag) and (tag & _IO_REPARSE_TAG_CLOUD_MASK) == _IO_REPARSE_TAG_CLOUD_BASE
+
+
+def is_cloud_placeholder(info: os.stat_result) -> bool:
+    """Return True if Windows stat attributes indicate an unhydrated cloud placeholder."""
+    return bool(getattr(info, "st_file_attributes", 0) & CLOUD_PLACEHOLDER_ATTR_MASK)
+
+
+def is_unsafe_link_or_reparse(info: os.stat_result) -> bool:
+    """Return True for symlinks, junctions/mount points, or unknown/non-cloud reparse points."""
+    reparse_tag = int(getattr(info, "st_reparse_tag", 0) or 0)
+    if stat.S_ISLNK(info.st_mode) or reparse_tag in (
+        IO_REPARSE_TAG_SYMLINK,
+        IO_REPARSE_TAG_MOUNT_POINT,
+    ):
+        return True
+    if not is_reparse(info):
+        return False
+    if (
+        stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
+    ) and is_cloud_reparse_tag(reparse_tag):
+        return False
+    if stat.S_ISREG(info.st_mode) and is_cloud_placeholder(info):
+        return False
+    return True
 
 
 def is_link_or_reparse(path: Path) -> bool:
@@ -223,6 +256,7 @@ def _windows_open_raw(
     directory: bool,
     retry_seconds: float = 0.0,
     allow_hardlinks: bool = False,
+    expected_final_path: str | None = None,
 ) -> Any:
     flags = _FILE_FLAG_OPEN_REPARSE_POINT
     if directory:
@@ -256,7 +290,12 @@ def _windows_open_raw(
         is_directory = bool(information.file_attributes & _FILE_ATTRIBUTE_DIRECTORY)
         if is_directory != directory:
             raise ValueError(f"Unexpected filesystem object type: {path}")
-        if _windows_final_path(handle) != _normalized_windows_path(str(path.resolve())):
+        expected = (
+            expected_final_path
+            if expected_final_path is not None
+            else _normalized_windows_path(str(path.resolve()))
+        )
+        if _windows_final_path(handle) != expected:
             raise RuntimeError(f"Filesystem object changed while opening: {path}")
         if not directory and information.number_of_links > 1 and not allow_hardlinks:
             raise ValueError(f"Hard-linked targets are not allowed: {path}")
@@ -264,6 +303,18 @@ def _windows_open_raw(
     except Exception:
         _close_handle(handle)
         raise
+
+
+def _validate_sibling_name(target_name: str) -> None:
+    if (
+        not target_name
+        or "\\" in target_name
+        or "/" in target_name
+        or ":" in target_name
+        or PurePosixPath(target_name).name != target_name
+        or target_name in {"", ".", ".."}
+    ):
+        raise ValueError(f"Unsafe sibling filename: {target_name}")
 
 
 class SecureParent(AbstractContextManager["SecureParent"]):
@@ -276,32 +327,46 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         self.path = self.parent / self.relative.name
         self._handles: list[Any] = []
         self._fds: list[int] = []
+        self._parent_final_path: str | None = None
 
     def __enter__(self) -> SecureParent:
         if not self.root.is_dir():
             raise FileNotFoundError(f"Root directory does not exist: {self.root}")
         try:
             if os.name == "nt":
+                root_expected = _normalized_windows_path(str(self.root))
+                root_handle = _windows_open_raw(
+                    self.root,
+                    # Denying DELETE sharing pins the directory. Requesting
+                    # DELETE access ourselves is unnecessary and conflicts
+                    # with ordinary readers that also deny DELETE sharing.
+                    # Attribute-only opens do not enforce this sharing lock;
+                    # LIST_DIRECTORY is required to retain rename protection.
+                    access=_FILE_READ_ATTRIBUTES | _FILE_LIST_DIRECTORY,
+                    share=_FILE_SHARE_READ | _FILE_SHARE_WRITE,
+                    disposition=_OPEN_EXISTING,
+                    directory=True,
+                    retry_seconds=30.0,
+                    expected_final_path=root_expected,
+                )
+                self._handles.append(root_handle)
                 current = self.root
-                paths = [current]
+                current_final = root_expected
                 for part in self.relative.parts[:-1]:
                     current /= part
-                    paths.append(current)
-                for directory in paths:
+                    expected_dir = _normalized_windows_path(os.path.join(current_final, part))
                     handle = _windows_open_raw(
-                        directory,
-                        # Denying DELETE sharing pins the directory. Requesting
-                        # DELETE access ourselves is unnecessary and conflicts
-                        # with ordinary readers that also deny DELETE sharing.
-                        # Attribute-only opens do not enforce this sharing lock;
-                        # LIST_DIRECTORY is required to retain rename protection.
+                        current,
                         access=_FILE_READ_ATTRIBUTES | _FILE_LIST_DIRECTORY,
                         share=_FILE_SHARE_READ | _FILE_SHARE_WRITE,
                         disposition=_OPEN_EXISTING,
                         directory=True,
                         retry_seconds=30.0,
+                        expected_final_path=expected_dir,
                     )
                     self._handles.append(handle)
+                    current_final = expected_dir
+                self._parent_final_path = current_final
             else:
                 flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
                 flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -323,6 +388,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
             for handle in reversed(self._handles):
                 _close_handle(handle)
         self._handles.clear()
+        self._parent_final_path = None
 
     def _validate_descriptor(
         self, descriptor: int, path: Path, *, allow_hardlinks: bool = False
@@ -332,6 +398,11 @@ class SecureParent(AbstractContextManager["SecureParent"]):
             raise ValueError(f"Capture target is not a regular file: {path}")
         if information.st_nlink > 1 and not allow_hardlinks:
             raise ValueError(f"Hard-linked targets are not allowed: {path}")
+
+    def _expected_sibling_final_path(self, target_name: str) -> str | None:
+        if self._parent_final_path is None:
+            return None
+        return _normalized_windows_path(os.path.join(self._parent_final_path, target_name))
 
     def open_existing(
         self,
@@ -346,12 +417,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         if writable and allow_hardlinks:
             raise ValueError("Hardlink permission is restricted to read-only source handles")
         target_name = name or self.relative.name
-        if PurePosixPath(target_name).name != target_name or target_name in {
-            "",
-            ".",
-            "..",
-        }:
-            raise ValueError(f"Unsafe sibling filename: {target_name}")
+        _validate_sibling_name(target_name)
         target_path = self.parent / target_name
         effective_retry = _retry_seconds(retry_seconds)
         if os.name == "nt":
@@ -371,6 +437,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
                 directory=False,
                 retry_seconds=effective_retry,
                 allow_hardlinks=allow_hardlinks,
+                expected_final_path=self._expected_sibling_final_path(target_name),
             )
             flags = os.O_RDWR if writable else os.O_RDONLY
             flags |= getattr(os, "O_BINARY", 0)
@@ -402,12 +469,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
         retry_seconds: float | None = None,
     ) -> int:
         target_name = name or self.relative.name
-        if PurePosixPath(target_name).name != target_name or target_name in {
-            "",
-            ".",
-            "..",
-        }:
-            raise ValueError(f"Unsafe sibling filename: {target_name}")
+        _validate_sibling_name(target_name)
         target_path = self.parent / target_name
         effective_retry = _retry_seconds(retry_seconds)
         if os.name == "nt":
@@ -418,6 +480,7 @@ class SecureParent(AbstractContextManager["SecureParent"]):
                 disposition=_CREATE_NEW,
                 directory=False,
                 retry_seconds=effective_retry,
+                expected_final_path=self._expected_sibling_final_path(target_name),
             )
             flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
             try:
@@ -435,6 +498,23 @@ class SecureParent(AbstractContextManager["SecureParent"]):
             os.close(descriptor)
             raise
         return descriptor
+
+    def open_sibling_read(
+        self,
+        name: str,
+        *,
+        allow_hardlinks: bool = True,
+        retry_seconds: float | None = None,
+    ) -> int:
+        """Open a validated read-only sibling file descriptor under this live directory guard."""
+        if not self._handles and not self._fds:
+            raise RuntimeError("Reading requires an active directory guard")
+        return self.open_existing(
+            writable=False,
+            name=name,
+            allow_hardlinks=allow_hardlinks,
+            retry_seconds=retry_seconds,
+        )
 
     def read_bytes(
         self,
@@ -456,7 +536,61 @@ class SecureParent(AbstractContextManager["SecureParent"]):
             chunks: list[bytes] = []
             while chunk := os.read(descriptor, 1024 * 1024):
                 chunks.append(chunk)
-            return b"".join(chunks)
+            return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+        finally:
+            os.close(descriptor)
+
+    def read_sibling_bytes(
+        self,
+        name: str,
+        *,
+        allow_hardlinks: bool = True,
+        retry_seconds: float | None = None,
+    ) -> bytes:
+        """Read all bytes of one validated sibling file under this live directory guard."""
+        return self.read_bytes(
+            name=name,
+            allow_hardlinks=allow_hardlinks,
+            retry_seconds=retry_seconds,
+        )
+
+    def peek_and_read_sibling(
+        self,
+        name: str,
+        *,
+        peek_bytes: int = 2048,
+        predicate: Callable[[bytes], bool],
+        allow_hardlinks: bool = True,
+        retry_seconds: float | None = None,
+    ) -> bytes | None:
+        """Read up to `peek_bytes` of a sibling; close immediately if `predicate(head)` is False."""
+        if peek_bytes < 1:
+            raise ValueError("peek_bytes must be a positive integer")
+        descriptor = self.open_sibling_read(
+            name,
+            allow_hardlinks=allow_hardlinks,
+            retry_seconds=retry_seconds,
+        )
+        try:
+            head_chunks: list[bytes] = []
+            head_len = 0
+            eof = False
+            while head_len < peek_bytes:
+                chunk = os.read(descriptor, peek_bytes - head_len)
+                if not chunk:
+                    eof = True
+                    break
+                head_chunks.append(chunk)
+                head_len += len(chunk)
+            head = head_chunks[0] if len(head_chunks) == 1 else b"".join(head_chunks)
+            if not predicate(head):
+                return None
+            if eof:
+                return head
+            chunks = [head]
+            while chunk := os.read(descriptor, 1024 * 1024):
+                chunks.append(chunk)
+            return chunks[0] if len(chunks) == 1 else b"".join(chunks)
         finally:
             os.close(descriptor)
 
