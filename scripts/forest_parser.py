@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
+from pathlib import Path
 from typing import Any
 
+from secure_io import is_link_or_reparse, secure_read_source_bytes
 from text_document import TextDocument
 
 FOREST_ROOT_DIR = "200_Area"
@@ -30,6 +33,8 @@ BULLET_DUMP_MIN_BOLD_LEADINS = 3
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^(#{2,6})[ \t]+(.+?)\s*$")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
+CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+")
+NON_CJK_TOKEN_RE = re.compile(r"[a-z0-9]+(?:['’-][a-z0-9]+)*")
 _EN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 _LIST_LINE_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+(.+)$")
 _BOLD_LEADIN_RE = re.compile(r"\*\*[^*\n]+?\*\*")
@@ -38,6 +43,47 @@ _IMAGE_OR_LINK_TOKEN_RE = re.compile(
     r"!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]*\)|https?://\S+"
 )
 _INVALID_NAME_CHARS = set('<>:"/\\|?*')
+
+EN_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
+        "not", "but", "you", "your", "have", "has", "had", "can", "will", "into",
+        "onto", "about", "what", "when", "how", "why", "who", "all", "any", "its",
+        "our", "their", "they", "them", "there", "these", "those", "also", "than",
+        "then", "such", "more", "most", "some", "only", "very", "just", "over",
+        "under", "between", "through", "being", "been", "each", "other", "should",
+        "would", "could",
+    }
+)
+
+CJK_STOP_BIGRAMS = frozenset(
+    {
+        "我们", "你们", "他们", "它们", "这个", "那个", "这些", "那些", "一个", "一种",
+        "可以", "可能", "应该", "需要", "已经", "还是", "就是", "不是", "没有", "因为",
+        "所以", "如果", "但是", "而且", "或者", "以及", "通过", "对于", "关于", "作为",
+        "其中", "这样", "那样", "非常", "比较", "什么", "如何", "自己", "这里", "那里",
+        "时候", "因此", "此外", "同时", "比如", "例如",
+    }
+)
+
+
+def iter_cjk_bigrams(text: str, *, include_single: bool = True) -> Iterator[str]:
+    """Yield CJK character bigrams from `text` (and optionally single-char CJK runs)."""
+    for run in CJK_RUN_RE.findall(text):
+        if len(run) == 1:
+            if include_single:
+                yield run
+        else:
+            for idx in range(len(run) - 1):
+                yield run[idx : idx + 2]
+
+
+def count_size_bands(leaves: Sequence[ParsedLeaf]) -> dict[str, int]:
+    """Count leaves by SRP size band."""
+    counts = {"short": 0, "medium": 0, "deep": 0, "oversized": 0, "empty": 0}
+    for leaf in leaves:
+        counts[leaf.size_band] = counts.get(leaf.size_band, 0) + 1
+    return counts
 
 
 def speaking_rate_basis(
@@ -969,7 +1015,7 @@ def build_insert_leaf(
         relative_path or f"{FOREST_ROOT_DIR}/{sel_tree}/{sel_branch}.md",
         doc.raw,
     )
-    target_leaf = _select_leaf_for_edit(parsed, sel_heading, sel_occ)
+    target_leaf = select_leaf(parsed, sel_heading, sel_occ)
     if level is None:
         effective_level = target_leaf.heading_level
     else:
@@ -991,24 +1037,103 @@ def build_insert_leaf(
     )
 
 
-def _select_leaf_for_edit(
-    parsed: ParsedBranch, target_heading: str, occurrence: int | None
+def select_leaf(
+    parsed: ParsedBranch,
+    heading: str,
+    occurrence: int | None = None,
 ) -> ParsedLeaf:
-    matches = [leaf for leaf in parsed.leaves if leaf.heading == target_heading]
+    """Resolve one leaf by heading and optional 1-based occurrence within a parsed branch."""
+    matches = [leaf for leaf in parsed.leaves if leaf.heading == heading]
     if not matches:
-        raise ValueError(f"Leaf heading not found: {target_heading!r} in {parsed.relative_path}")
+        raise ValueError(
+            f"Leaf heading not found: {heading!r} in {parsed.tree}/{parsed.branch} "
+            f"({parsed.relative_path})"
+        )
     if occurrence is None:
         if len(matches) > 1:
             raise ValueError(
-                f"Ambiguous duplicate leaf heading {target_heading!r}; specify ~occurrence"
+                f"Ambiguous duplicate leaf heading {heading!r} in "
+                f"{parsed.tree}/{parsed.branch}; specify ~occurrence"
             )
         return matches[0]
     for leaf in matches:
         if leaf.occurrence == occurrence:
             return leaf
     raise ValueError(
-        f"Leaf occurrence #{occurrence} not found: {target_heading!r} in {parsed.relative_path}"
+        f"Leaf occurrence #{occurrence} not found: {heading!r} in "
+        f"{parsed.tree}/{parsed.branch} ({parsed.relative_path})"
     )
+
+
+def iter_vault_branches(
+    vault_root: Path,
+    *,
+    tree: str | None = None,
+    cjk_cpm: int = DEFAULT_CJK_CPM,
+    en_wpm: int = DEFAULT_EN_WPM,
+    include_heading: bool = True,
+    unmigrated_counts: dict[str, int] | None = None,
+) -> Iterator[ParsedBranch]:
+    """Yield parsed `type: branch` notes under `200_Area/<Tree>/*.md` in deterministic order."""
+    if tree is not None:
+        tree = validate_tree_name(tree)
+
+    forest_dir = vault_root / FOREST_ROOT_DIR
+    if not forest_dir.exists():
+        if tree is not None:
+            raise FileNotFoundError(f"Forest tree not found: {tree}")
+        return
+    if not forest_dir.is_dir() or is_link_or_reparse(forest_dir):
+        raise ValueError(f"Forest root must be a regular directory: {FOREST_ROOT_DIR}")
+
+    matched_any = False
+    with os.scandir(forest_dir) as forest_entries:
+        sorted_trees = sorted(forest_entries, key=lambda item: item.name.casefold())
+    for entry in sorted_trees:
+        if entry.name.startswith((".", "_")) or entry.name.casefold() in EXCLUDED_TREE_DIRS_FOLDED:
+            continue
+        entry_path = forest_dir / entry.name
+        if is_link_or_reparse(entry_path) or not entry_path.is_dir():
+            continue
+        if tree is not None and entry.name != tree:
+            continue
+
+        unmigrated = 0
+        tree_has_branch = False
+        with os.scandir(entry_path) as child_entries:
+            sorted_children = sorted(child_entries, key=lambda item: item.name.casefold())
+        for child in sorted_children:
+            if child.name.startswith((".", "_")):
+                continue
+            child_path = entry_path / child.name
+            if is_link_or_reparse(child_path) or child_path.is_dir():
+                continue
+            if not child.name.casefold().endswith(".md"):
+                continue
+
+            rel = f"{FOREST_ROOT_DIR}/{entry.name}/{child.name}"
+            raw_note = secure_read_source_bytes(vault_root, rel)
+            if not is_forest_branch(raw_note):
+                unmigrated += 1
+                continue
+
+            tree_has_branch = True
+            matched_any = True
+            yield parse_branch(
+                entry.name,
+                Path(child.name).stem,
+                rel,
+                raw_note,
+                cjk_cpm=cjk_cpm,
+                en_wpm=en_wpm,
+                include_heading=include_heading,
+            )
+
+        if tree_has_branch and unmigrated_counts is not None:
+            unmigrated_counts[entry.name] = unmigrated
+
+    if tree is not None and not matched_any:
+        raise FileNotFoundError(f"Forest tree not found (no `type: branch` notes): {tree}")
 
 
 def _rewrite_leaf_section(
@@ -1051,7 +1176,7 @@ def build_replace_leaf(
 ) -> tuple[bytes, ParsedLeaf]:
     """Replace one leaf section while preserving frontmatter and all other sections."""
     parsed = parse_branch(tree_name, branch_stem, relative_path, doc.raw)
-    target = _select_leaf_for_edit(parsed, target_heading, occurrence)
+    target = select_leaf(parsed, target_heading, occurrence)
     final_heading = new_heading if new_heading is not None else target.heading
     updated = _rewrite_leaf_section(doc, target, [(final_heading, new_body)])
     return updated, target
@@ -1071,6 +1196,6 @@ def build_split_leaf(
     if len(parts) < 2:
         raise ValueError("split-leaf requires at least 2 parts")
     parsed = parse_branch(tree_name, branch_stem, relative_path, doc.raw)
-    target = _select_leaf_for_edit(parsed, target_heading, occurrence)
+    target = select_leaf(parsed, target_heading, occurrence)
     updated = _rewrite_leaf_section(doc, target, parts)
     return updated, target

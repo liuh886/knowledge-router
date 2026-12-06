@@ -25,7 +25,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from secure_io import is_reparse, validate_relative_path
+from runtime_release import DIRECTORIES, ROOT_FILES, SUFFIXES
+from secure_io import is_reparse, utc_now_iso, validate_relative_path
 
 _SCHEMA_VERSION = 1
 _MANIFEST_NAME = "MANIFEST.json"
@@ -35,25 +36,10 @@ _PLAN_RE = re.compile(r"plan\.[A-Za-z0-9._-]{1,128}\.json")
 _EVENT_RE = re.compile(r"context-event\.[a-f0-9]{32}\.(plan|applied|completed)\.json")
 _WORKFLOW_RE = re.compile(r"workflow\.[a-f0-9]{64}\.json")
 
-_SOURCE_ALLOWED_DIRS = {"scripts", "tests", "integrations", "references", "docs", "assets"}
-_SOURCE_ALLOWED_SUFFIXES = {".py", ".md", ".json"}
-_SOURCE_ALLOWED_ROOT_FILES = {
-    "SKILL.md",
-    "README.md",
-    "DESIGN.md",
-    "TASKS.md",
-    "EVALUATE.md",
-    "pyproject.toml",
-    "LICENSE",
-}
 # Rebuildable projections and transient files are identified, never archived.
 _CACHE_NAMES = {"taxonomy.json"}
 _CACHE_PREFIXES = ("index.", "projects.")
 _TRANSIENT_SUFFIXES = (".lock", ".tmp", ".staging.json")
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _digest_bytes(data: bytes) -> str:
@@ -177,15 +163,10 @@ def _is_allowed_source_entry(relative: str) -> bool:
     if "__pycache__" in parts:
         return False
     if len(parts) == 1:
-        if parts[0] in _SOURCE_ALLOWED_ROOT_FILES:
-            return True
+        return parts[0] in ROOT_FILES
+    if parts[0] not in DIRECTORIES:
         return False
-    if parts[0] not in _SOURCE_ALLOWED_DIRS:
-        return False
-    suffix = PurePosixPath(parts[-1]).suffix
-    if parts[:2] == ("integrations", "powershell") and suffix == ".ps1":
-        return True
-    return suffix in _SOURCE_ALLOWED_SUFFIXES
+    return PurePosixPath(parts[-1]).suffix in SUFFIXES
 
 
 def _zip_atomic(
@@ -297,7 +278,7 @@ def create_source_checkpoint(
     manifest = {
         "schema_version": _SCHEMA_VERSION,
         "kind": "source-checkpoint",
-        "created_at": _utc_now(),
+        "created_at": utc_now_iso(),
         "source_root": str(src),
         "entries": entries,
         "excluded_count": len(excluded),
@@ -383,7 +364,7 @@ def create_runtime_backup(
     manifest = {
         "schema_version": _SCHEMA_VERSION,
         "kind": "runtime-backup",
-        "created_at": _utc_now(),
+        "created_at": utc_now_iso(),
         "vault_id": config.id,
         "entries": entries,
         "excluded_caches": sorted(excluded_caches),

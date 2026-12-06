@@ -12,6 +12,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from secure_io import is_link_or_reparse
+
 PERSONAL_DIAGNOSTICS_VERSION = 1
 
 
@@ -21,8 +23,11 @@ def stream_catalog(root: Path) -> dict[str, Any]:
     rows = []
     for kind, (folder, stem, _title, _type) in STREAMS.items():
         parent = root / folder
-        linked = any(p.is_symlink() or getattr(p, "is_junction", lambda: False)() for p in [parent, *parent.parents]
-                     if p != root and root in p.parents)
+        linked = any(
+            is_link_or_reparse(p)
+            for p in [parent, *parent.parents]
+            if p != root and root in p.parents
+        )
         rows.append({
             "type": kind, "target_pattern": f"{folder}/{stem}.{{year}}.md",
             "status": "available" if parent.is_dir() and not linked else "unavailable",

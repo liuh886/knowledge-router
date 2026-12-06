@@ -19,7 +19,6 @@ completion.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import time
@@ -33,6 +32,7 @@ from context_store import load_context_version
 from context_tick import poll_contexts
 from fts_indexer import audit_index, scan_notes
 from registry import FileLock, VaultConfig, VaultRegistry, atomic_json_write
+from secure_io import canonical_json_sha256, write_all
 from vault_doctor import diagnostic_counts, diagnose_vault, summarize_diagnostics
 from vault_service import active_index_path, sync_vault_with_scan
 
@@ -53,12 +53,6 @@ _DOCTOR_INCREASE_FIELDS: dict[str, tuple[str, str]] = {
     "ambiguous_targets": ("ambiguous_links", "ambiguous_target_increase"),
     "orphans": ("orphans", "orphan_increase"),
 }
-
-
-def _digest(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
-    ).hexdigest()
 
 
 def validate_context_id(value: Any) -> str:
@@ -113,9 +107,7 @@ def _append_jsonl(
                 descriptor = guard.create_new(name=filename)
             try:
                 os.lseek(descriptor, 0, os.SEEK_END)
-                written = os.write(descriptor, data)
-                if written != len(data):
-                    raise OSError(f"Short audit write: {filename}")
+                write_all(descriptor, data)
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
@@ -127,26 +119,18 @@ def _read_baseline(
     """Read the last successful baseline or fail closed on corruption."""
     with registry.guard_vault_state(config) as guard:
         try:
-            descriptor = guard.open_existing(
-                writable=False, name=_BASELINE_FILENAME
-            )
+            raw = guard.read_bytes(name=_BASELINE_FILENAME)
         except FileNotFoundError:
             return None
-        try:
-            chunks: list[bytes] = []
-            while chunk := os.read(descriptor, 1024 * 1024):
-                chunks.append(chunk)
-        finally:
-            os.close(descriptor)
     try:
-        data = json.loads(b"".join(chunks).decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"Corrupted maintenance baseline: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("Corrupted maintenance baseline: not an object")
     checksum = data.pop("checksum", None)
     if (
-        checksum != _digest(data)
+        checksum != canonical_json_sha256(data)
         or data.get("schema_version") != _SCHEMA_VERSION
         or data.get("vault_id") != config.id
     ):
@@ -174,30 +158,7 @@ def _build_baseline_payload(
         "fingerprint": fingerprint,
         "snapshot": snapshot,
     }
-    return {**body, "checksum": _digest(body)}
-
-
-def _write_baseline(
-    registry: VaultRegistry,
-    config: VaultConfig,
-    *,
-    run_id: str,
-    snapshot: dict[str, Any],
-    fingerprint: str,
-    recorded_at: str,
-) -> dict[str, Any]:
-    state = registry.vault_state_dir(config)
-    payload = _build_baseline_payload(
-        config=config,
-        run_id=run_id,
-        snapshot=snapshot,
-        fingerprint=fingerprint,
-        recorded_at=recorded_at,
-    )
-    with registry.guard_vault_state(config) as guard:
-        with FileLock(state / _CYCLE_LOCK, pinned_parent=guard):
-            atomic_json_write(state / _BASELINE_FILENAME, payload)
-    return payload
+    return {**body, "checksum": canonical_json_sha256(body)}
 
 
 def _write_staging(
@@ -242,7 +203,7 @@ def _promote_staging(
             checksum = payload.get("checksum")
             body = {k: v for k, v in payload.items() if k != "checksum"}
             if (
-                checksum != _digest(body)
+                checksum != canonical_json_sha256(body)
                 or payload.get("schema_version") != _SCHEMA_VERSION
                 or payload.get("vault_id") != config.id
                 or payload.get("fingerprint") != expected_fingerprint
@@ -700,7 +661,7 @@ def _run_maintenance_cycle(
             tick=tick,
             coverage=coverage,
         )
-        fingerprint = _digest(snapshot)
+        fingerprint = canonical_json_sha256(snapshot)
         try:
             previous = _read_baseline(registry, refreshed)
         except ValueError as exc:

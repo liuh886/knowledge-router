@@ -8,17 +8,15 @@ import json
 import os
 import re
 import stat
-import sys
 import tempfile
 import time
 import uuid
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from secure_io import SecureParent, is_reparse
+from secure_io import SecureParent, is_reparse, utc_now_iso
 
 _SCHEMA_VERSION = 1
 _NAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
@@ -46,10 +44,6 @@ def default_state_root() -> Path:
         return legacy
 
     return primary
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _stable_vault_id(root: Path) -> str:
@@ -379,7 +373,7 @@ class VaultRegistry:
     def _save_unlocked(self, configs: list[VaultConfig]) -> None:
         raw = self._load_raw_unlocked()
         raw["schema_version"] = _SCHEMA_VERSION
-        raw["updated_at"] = _utc_now()
+        raw["updated_at"] = utc_now_iso()
         raw["vaults"] = [item.to_dict() for item in sorted(configs, key=lambda x: x.name)]
         atomic_json_write(self.registry_path, raw)
 
@@ -390,7 +384,7 @@ class VaultRegistry:
     def _save_research_unlocked(self, configs: list[ResearchLibraryConfig]) -> None:
         raw = self._load_raw_unlocked()
         raw["schema_version"] = _SCHEMA_VERSION
-        raw["updated_at"] = _utc_now()
+        raw["updated_at"] = utc_now_iso()
         raw["research_libraries"] = [item.to_dict() for item in sorted(configs, key=lambda x: x.name)]
         atomic_json_write(self.registry_path, raw)
 
@@ -460,7 +454,7 @@ class VaultRegistry:
         chosen_name = (name or _default_name(root)).strip()
         if not chosen_name:
             raise ValueError("Vault name cannot be empty")
-        now = _utc_now()
+        now = utc_now_iso()
         with FileLock(self.lock_path):
             configs = self._load_unlocked()
             by_id = next((item for item in configs if item.id == vault_id), None)
@@ -513,7 +507,7 @@ class VaultRegistry:
                 raise KeyError(f"Unknown Vault id: {vault_id}")
             config.active_index = filename
             config.index_generation = generation
-            config.updated_at = _utc_now()
+            config.updated_at = utc_now_iso()
             self._save_unlocked(configs)
             return config
 
@@ -545,7 +539,7 @@ class VaultRegistry:
             config.project_root = str(root)
             config.project_catalog = ""
             config.project_generation = ""
-            config.projects_updated_at = _utc_now()
+            config.projects_updated_at = utc_now_iso()
             config.updated_at = config.projects_updated_at
             self._save_unlocked(configs)
             return config
@@ -559,7 +553,7 @@ class VaultRegistry:
                 raise KeyError(f"Unknown Vault id: {vault_id}")
             config.project_catalog = filename
             config.project_generation = generation
-            config.projects_updated_at = _utc_now()
+            config.projects_updated_at = utc_now_iso()
             config.updated_at = config.projects_updated_at
             self._save_unlocked(configs)
             return config
@@ -630,7 +624,7 @@ class VaultRegistry:
         if not chosen_name:
             raise ValueError("Research library name cannot be empty")
 
-        now = _utc_now()
+        now = utc_now_iso()
         _ensure_directory_chain(self._trusted_state_base, self.state_root)
         with FileLock(self.lock_path):
             configs = self._load_research_unlocked()
@@ -670,7 +664,3 @@ class VaultRegistry:
                 configs.append(config)
             self._save_research_unlocked(configs)
             return config
-
-
-def running_on_supported_python() -> bool:
-    return sys.version_info >= (3, 11)

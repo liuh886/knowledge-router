@@ -310,18 +310,6 @@ def save_taxonomy_cache(profile: TaxonomyProfile, cache_file: Path) -> None:
         json.dump(profile.to_dict(), f, ensure_ascii=False, indent=2)
 
 
-def load_taxonomy_cache(cache_file: Path) -> TaxonomyProfile | None:
-    if not cache_file.is_file():
-        return None
-    try:
-        with cache_file.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-            folders = [VaultFolder(**item) for item in data.pop("folders", [])]
-            return TaxonomyProfile(folders=folders, **data)
-    except Exception:
-        return None
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Scan and induce vault taxonomy structure."

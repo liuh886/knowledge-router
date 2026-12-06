@@ -3,18 +3,66 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import stat
 import time
 from contextlib import AbstractContextManager, ExitStack
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 _REPARSE_ATTRIBUTE = 0x400
+IO_REPARSE_TAG_SYMLINK = 0xA000000C
+IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_IO_REPARSE_TAG_CLOUD_BASE = 0x9000001A
+_IO_REPARSE_TAG_CLOUD_MASK = ~0x0000F000
 
 
 def is_reparse(info: os.stat_result) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) & _REPARSE_ATTRIBUTE)
+
+
+def is_cloud_reparse_tag(tag: int) -> bool:
+    """Return True for Windows Cloud Files API reparse tags (IO_REPARSE_TAG_CLOUD..CLOUD_F)."""
+    return bool(tag) and (tag & _IO_REPARSE_TAG_CLOUD_MASK) == _IO_REPARSE_TAG_CLOUD_BASE
+
+
+def is_link_or_reparse(path: Path) -> bool:
+    """Return True if path is a symlink or reparse point (returns False if missing)."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or is_reparse(info)
+
+
+def write_all(descriptor: int, payload: bytes) -> None:
+    """Write all bytes to an OS file descriptor, handling partial writes safely."""
+    view = memoryview(payload)
+    offset = 0
+    while offset < len(view):
+        written = os.write(descriptor, view[offset:])
+        if written <= 0:
+            raise OSError(f"Short write: wrote {offset} of {len(view)} bytes")
+        offset += written
+
+
+def canonical_json_sha256(payload: Any, *, compact: bool = False) -> str:
+    """Return deterministic SHA-256 hex digest of canonical JSON payload."""
+    if compact:
+        raw = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    else:
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def utc_now_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(UTC).isoformat()
 
 
 def ensure_directory_tree(base: Path, target: Path) -> Path:
@@ -426,15 +474,3 @@ def secure_read_source_bytes(root: Path, relative_path: str) -> bytes:
     """
     with SecureParent(root, relative_path) as parent:
         return parent.read_bytes(allow_hardlinks=True)
-
-
-def secure_create_bytes(root: Path, relative_path: str, payload: bytes) -> None:
-    with SecureParent(root, relative_path) as parent:
-        descriptor = parent.create_new()
-        try:
-            written = os.write(descriptor, payload)
-            if written != len(payload):
-                raise OSError(f"Short write: wrote {written} of {len(payload)} bytes")
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)

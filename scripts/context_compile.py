@@ -317,26 +317,38 @@ def stage_compiled_card(
     }
 
 
+def resolve_external_area_root(
+    config: VaultConfig,
+    out_root: str | None = None,
+    *,
+    default_suffix: str,
+    label: str,
+) -> Path:
+    """Resolve an external derived-artifact area, verifying it stays outside any Vault."""
+    if out_root:
+        root = Path(out_root).expanduser().absolute()
+    else:
+        root = config.root_path.parent / f"{config.root_path.name}{default_suffix}"
+    root = root.resolve()
+    vault_root = config.root_path.resolve()
+    if root == vault_root or vault_root in root.parents:
+        raise ValueError(f"{label} must stay outside the Vault")
+    if any((ancestor / ".obsidian").is_dir() for ancestor in (root, *root.parents)):
+        raise ValueError(f"{label} must not be inside an Obsidian Vault")
+    if not root.parent.is_dir():
+        raise ValueError(f"{label} parent must already exist: {root.parent}")
+    return root
+
+
 def compiled_root(config: VaultConfig, out_root: str | None = None) -> Path:
     """Resolve the external compiled area, which must stay outside the Vault.
 
     Defaults to a sibling directory ``<vault>_compiled`` next to the Vault so the
     cards are visible next to the knowledge base without writing into it.
     """
-    if out_root:
-        root = Path(out_root).expanduser().absolute()
-    else:
-        parent = config.root_path.parent
-        root = parent / f"{config.root_path.name}_compiled"
-    root = root.resolve()
-    vault_root = config.root_path.resolve()
-    if root == vault_root or vault_root in root.parents:
-        raise ValueError("Compiled area must stay outside the Vault")
-    if any((ancestor / ".obsidian").is_dir() for ancestor in (root, *root.parents)):
-        raise ValueError("Compiled area must not be inside an Obsidian Vault")
-    if not root.parent.is_dir():
-        raise ValueError(f"Compiled area parent must already exist: {root.parent}")
-    return root
+    return resolve_external_area_root(
+        config, out_root, default_suffix="_compiled", label="Compiled area"
+    )
 
 
 def _render_card(context: dict[str, Any], content: str, title: str) -> str:
@@ -419,52 +431,55 @@ REGISTRY_INVALID = "invalid"
 _CARD_REQUIRED = ("context_id", "path")
 
 
+def load_artifact_registry(
+    path: Path,
+    vault_id: str,
+    *,
+    items_key: str,
+    required_keys: tuple[str, ...],
+    missing_reason: str,
+) -> dict[str, Any]:
+    """Read a derived-artifact registry, reporting *why* it is empty instead of masking damage."""
+
+    def _result(
+        state: str, items: list[dict[str, Any]], reason: str | None = None
+    ) -> dict[str, Any]:
+        return {"state": state, items_key: items, "path": str(path), "reason": reason}
+
+    if not path.is_file():
+        return _result(REGISTRY_ABSENT, [])
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as error:
+        return _result(REGISTRY_UNREADABLE, [], f"{type(error).__name__}: {error}")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as error:
+        return _result(REGISTRY_INVALID, [], f"invalid JSON: {error.msg} at line {error.lineno}")
+    if not isinstance(data, dict) or data.get("vault_id") != vault_id:
+        return _result(REGISTRY_INVALID, [], "unexpected shape or a different vault_id")
+    items = data.get(items_key)
+    if not isinstance(items, list) or any(
+        not isinstance(row, dict) or any(key not in row for key in required_keys)
+        for row in items
+    ):
+        return _result(REGISTRY_INVALID, [], missing_reason)
+    return _result(REGISTRY_VALID, list(items))
+
+
 def load_card_registry(registry: VaultRegistry, config: VaultConfig) -> dict[str, Any]:
     """Read the card registry, reporting *why* it is empty instead of just being empty.
 
     "No cards registered" and "the registry could not be read" are very different claims. The
     second one must never make a stale card look resolved, so the state is part of the answer.
     """
-    path = _registry_path(registry, config)
-    if not path.is_file():
-        return {"state": REGISTRY_ABSENT, "cards": [], "path": str(path), "reason": None}
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as error:
-        return {
-            "state": REGISTRY_UNREADABLE,
-            "cards": [],
-            "path": str(path),
-            "reason": f"{type(error).__name__}: {error}",
-        }
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as error:
-        return {
-            "state": REGISTRY_INVALID,
-            "cards": [],
-            "path": str(path),
-            "reason": f"invalid JSON: {error.msg} at line {error.lineno}",
-        }
-    if not isinstance(data, dict) or data.get("vault_id") != config.id:
-        return {
-            "state": REGISTRY_INVALID,
-            "cards": [],
-            "path": str(path),
-            "reason": "unexpected shape or a different vault_id",
-        }
-    cards = data.get("cards")
-    if not isinstance(cards, list) or any(
-        not isinstance(row, dict) or any(key not in row for key in _CARD_REQUIRED)
-        for row in cards
-    ):
-        return {
-            "state": REGISTRY_INVALID,
-            "cards": [],
-            "path": str(path),
-            "reason": "a card record is missing context_id or path",
-        }
-    return {"state": REGISTRY_VALID, "cards": list(cards), "path": str(path), "reason": None}
+    return load_artifact_registry(
+        _registry_path(registry, config),
+        config.id,
+        items_key="cards",
+        required_keys=_CARD_REQUIRED,
+        missing_reason="a card record is missing context_id or path",
+    )
 
 
 def load_compiled_cards(

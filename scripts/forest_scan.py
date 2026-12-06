@@ -21,7 +21,14 @@ from pathlib import Path
 from typing import Any
 
 from forest_intake import MAX_INTAKE_BYTES, ForestIngestLedger
-from secure_io import SecureParent, is_reparse, secure_read_source_bytes
+from secure_io import (
+    IO_REPARSE_TAG_MOUNT_POINT,
+    IO_REPARSE_TAG_SYMLINK,
+    SecureParent,
+    is_cloud_reparse_tag,
+    is_reparse,
+    secure_read_source_bytes,
+)
 
 DEFAULT_SCAN_MAX_FILES = 2000
 DEFAULT_RESEARCH_OFFICE_MIN_BYTES = 5 * 1024 * 1024
@@ -71,8 +78,6 @@ BUCKET_ORDER = (
     "skip_non_knowledge",
 )
 
-IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
-IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][\w+.-]*://")
 _COPY_STEM_SUFFIX_RE = re.compile(
     r"^(?P<base>.+?)"
@@ -92,11 +97,6 @@ def is_cloud_placeholder(info: os.stat_result) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) & CLOUD_PLACEHOLDER_ATTR_MASK)
 
 
-def _is_cloud_reparse_tag(tag: int) -> bool:
-    """Return True for Windows Cloud Files filter reparse tags (IO_REPARSE_TAG_CLOUD..CLOUD_F)."""
-    return (tag & ~0x0000F000) == 0x9000001A
-
-
 def _is_unsafe_link_or_reparse(info: os.stat_result) -> bool:
     """Return True for symlinks, junctions/mount points, or unknown/non-cloud reparse points."""
     reparse_tag = int(getattr(info, "st_reparse_tag", 0) or 0)
@@ -109,7 +109,7 @@ def _is_unsafe_link_or_reparse(info: os.stat_result) -> bool:
         return False
     if (
         stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
-    ) and _is_cloud_reparse_tag(reparse_tag):
+    ) and is_cloud_reparse_tag(reparse_tag):
         return False
     if stat.S_ISREG(info.st_mode) and is_cloud_placeholder(info):
         return False

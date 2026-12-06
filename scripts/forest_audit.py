@@ -11,7 +11,16 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
-from forest_parser import ParsedBranch, ParsedLeaf, lint_branch, strip_markdown_for_speech
+from forest_parser import (
+    CJK_RUN_RE,
+    CJK_STOP_BIGRAMS,
+    EN_STOPWORDS,
+    ParsedBranch,
+    ParsedLeaf,
+    iter_cjk_bigrams,
+    lint_branch,
+    strip_markdown_for_speech,
+)
 
 DEFAULT_MIN_SIMILARITY = 0.38
 DEFAULT_TOP_REFURBISH = 15
@@ -33,128 +42,10 @@ REPORTESE_PHRASES: tuple[str, ...] = (
 
 _REPORTESE_RE = re.compile("|".join(re.escape(p) for p in REPORTESE_PHRASES))
 _FENCE_BLOCK_RE = re.compile(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$")
-_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
 
-_EN_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "that",
-        "this",
-        "from",
-        "are",
-        "was",
-        "were",
-        "not",
-        "but",
-        "you",
-        "your",
-        "have",
-        "has",
-        "had",
-        "can",
-        "will",
-        "into",
-        "onto",
-        "about",
-        "what",
-        "when",
-        "how",
-        "why",
-        "who",
-        "all",
-        "any",
-        "its",
-        "our",
-        "their",
-        "they",
-        "them",
-        "there",
-        "these",
-        "those",
-        "also",
-        "than",
-        "then",
-        "such",
-        "more",
-        "most",
-        "some",
-        "only",
-        "very",
-        "just",
-        "over",
-        "under",
-        "between",
-        "through",
-        "being",
-        "been",
-        "each",
-        "other",
-        "should",
-        "would",
-        "could",
-        "which",
-        "where",
-        "while",
-        "after",
-        "before",
-        "because",
-        "using",
-    }
-)
-
-_CJK_STOP_BIGRAMS = frozenset(
-    {
-        "我们",
-        "你们",
-        "他们",
-        "它们",
-        "这个",
-        "那个",
-        "这些",
-        "那些",
-        "一个",
-        "一种",
-        "可以",
-        "可能",
-        "应该",
-        "需要",
-        "已经",
-        "还是",
-        "就是",
-        "不是",
-        "没有",
-        "因为",
-        "所以",
-        "如果",
-        "但是",
-        "而且",
-        "或者",
-        "以及",
-        "通过",
-        "对于",
-        "关于",
-        "作为",
-        "其中",
-        "这样",
-        "那样",
-        "非常",
-        "比较",
-        "什么",
-        "如何",
-        "自己",
-        "这里",
-        "那里",
-        "时候",
-        "因此",
-        "此外",
-        "同时",
-        "比如",
-        "例如",
-    }
+_EN_STOPWORDS = EN_STOPWORDS | frozenset(
+    {"after", "because", "before", "using", "where", "which", "while"}
 )
 
 _STRUCTURAL_WARNING_CODES = frozenset(
@@ -187,14 +78,12 @@ def _leaf_token_set(leaf: ParsedLeaf) -> set[str]:
     spoken = strip_markdown_for_speech(f"{leaf.heading}\n{leaf.body}").casefold()
     if not spoken:
         return set()
-    tokens: set[str] = set()
-    for run in _CJK_RUN_RE.findall(spoken):
-        if len(run) >= 2:
-            for idx in range(len(run) - 1):
-                bigram = run[idx : idx + 2]
-                if bigram not in _CJK_STOP_BIGRAMS:
-                    tokens.add(bigram)
-    without_cjk = _CJK_RUN_RE.sub(" ", spoken)
+    tokens = {
+        bigram
+        for bigram in iter_cjk_bigrams(spoken, include_single=False)
+        if bigram not in CJK_STOP_BIGRAMS
+    }
+    without_cjk = CJK_RUN_RE.sub(" ", spoken)
     for word in _ASCII_WORD_RE.findall(without_cjk):
         if len(word) < 3 or word in _EN_STOPWORDS or word.isdigit():
             continue

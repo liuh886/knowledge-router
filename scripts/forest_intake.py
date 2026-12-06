@@ -19,25 +19,35 @@ import stat
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import closing
-from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 from forest_parser import (
-    EXCLUDED_TREE_DIRS_FOLDED,
+    CJK_RUN_RE,
+    CJK_STOP_BIGRAMS,
+    EN_STOPWORDS,
     FOREST_ROOT_DIR,
+    NON_CJK_TOKEN_RE,
     ParsedBranch,
     ParsedLeaf,
+    count_size_bands,
     estimate_spoken_duration,
-    is_forest_branch,
-    parse_branch,
+    iter_cjk_bigrams,
+    iter_vault_branches,
     parse_frontmatter,
     validate_tree_name,
 )
 from registry import default_state_root
 from research_sources import parse_document as _research_parse_document
-from secure_io import SecureParent, ensure_directory_tree, is_reparse, secure_read_source_bytes
+from secure_io import (
+    SecureParent,
+    ensure_directory_tree,
+    is_link_or_reparse,
+    is_reparse,
+    secure_read_source_bytes,
+    utc_now_iso,
+)
 
 FOREST_ASSETS_DIR = "_资料"
 LEDGER_FILENAME = "forest_ingest_ledger.sqlite3"
@@ -56,147 +66,23 @@ SUPPORTED_INTAKE_EXTENSIONS = frozenset(
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][\w+.-]*://")
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _ALL_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)\s*$")
-_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+")
-_NON_CJK_TOKEN_RE = re.compile(r"[a-z0-9]+(?:['’-][a-z0-9]+)*")
 _INVALID_SEGMENT_CHARS = set('<>:"/\\|?*')
 _PUA_GLYPH_RE = re.compile(r"[\ue000-\uf8ff]")
 _MATH_SYMBOL_RE = re.compile(r"[∑∫∬∭∮√∛∜≈≠≤≥∞∂∇∈∉⊂⊃∪∩∀∃⇒⇔±×÷αβγδεζηθλμνξπρστυφχψω]")
-
-_EN_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "that",
-        "this",
-        "from",
-        "are",
-        "was",
-        "were",
-        "not",
-        "but",
-        "you",
-        "your",
-        "have",
-        "has",
-        "had",
-        "can",
-        "will",
-        "into",
-        "onto",
-        "about",
-        "what",
-        "when",
-        "how",
-        "why",
-        "who",
-        "all",
-        "any",
-        "its",
-        "our",
-        "their",
-        "they",
-        "them",
-        "there",
-        "these",
-        "those",
-        "also",
-        "than",
-        "then",
-        "such",
-        "more",
-        "most",
-        "some",
-        "only",
-        "very",
-        "just",
-        "over",
-        "under",
-        "between",
-        "through",
-        "being",
-        "been",
-        "each",
-        "other",
-        "should",
-        "would",
-        "could",
-    }
-)
-
-_CJK_STOP_BIGRAMS = frozenset(
-    {
-        "我们",
-        "你们",
-        "他们",
-        "它们",
-        "这个",
-        "那个",
-        "这些",
-        "那些",
-        "一个",
-        "一种",
-        "可以",
-        "可能",
-        "应该",
-        "需要",
-        "已经",
-        "还是",
-        "就是",
-        "不是",
-        "没有",
-        "因为",
-        "所以",
-        "如果",
-        "但是",
-        "而且",
-        "或者",
-        "以及",
-        "通过",
-        "对于",
-        "关于",
-        "作为",
-        "其中",
-        "这样",
-        "那样",
-        "非常",
-        "比较",
-        "什么",
-        "如何",
-        "自己",
-        "这里",
-        "那里",
-        "时候",
-        "因此",
-        "此外",
-        "同时",
-        "比如",
-        "例如",
-    }
-)
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-def _is_link_or_reparse(path: Path) -> bool:
-    info = path.lstat()
-    return stat.S_ISLNK(info.st_mode) or is_reparse(info)
 
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _resolve_local_source(source_path: str | Path) -> Path:
-    """Validate and resolve a safe local regular file without mutating it."""
+def _resolve_local_entry(source_path: str | Path, *, _file_only: bool = False) -> Path:
+    """Validate and resolve a safe local regular file or directory without mutating it."""
     raw = str(source_path).strip()
     if not raw:
         raise ValueError("Source path cannot be empty")
     if _URL_SCHEME_RE.match(raw) or raw.startswith(("\\\\", "//")):
-        raise ValueError("Intake accepts local file paths only, not URLs or UNC paths")
+        label = "local file paths" if _file_only else "local paths"
+        raise ValueError(f"Intake accepts {label} only, not URLs or UNC paths")
 
     candidate = Path(raw)
     if ".." in candidate.parts:
@@ -208,14 +94,25 @@ def _resolve_local_source(source_path: str | Path) -> Path:
 
     expanded = candidate.expanduser().absolute()
     if not expanded.exists() and not expanded.is_symlink():
-        raise FileNotFoundError(f"Source file not found: {source_path}")
+        kind = "file" if _file_only else "path"
+        raise FileNotFoundError(f"Source {kind} not found: {source_path}")
 
     for part in reversed([expanded, *expanded.parents]):
         if part.exists() or part.is_symlink():
-            if _is_link_or_reparse(part):
+            if is_link_or_reparse(part):
                 raise ValueError(f"Linked or reparse source paths are refused: {part}")
 
     resolved = expanded.resolve(strict=True)
+    if not _file_only:
+        info = resolved.lstat()
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            raise ValueError(f"Source path must be a regular file or directory: {resolved}")
+    return resolved
+
+
+def _resolve_local_source(source_path: str | Path) -> Path:
+    """Validate and resolve a safe local regular file without mutating it."""
+    resolved = _resolve_local_entry(source_path, _file_only=True)
     info = resolved.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"Source path must be a regular file: {resolved}")
@@ -1006,38 +903,6 @@ def ingest_material(
     }
 
 
-def _resolve_local_entry(source_path: str | Path) -> Path:
-    """Validate and resolve a safe local regular file or directory without mutating it."""
-    raw = str(source_path).strip()
-    if not raw:
-        raise ValueError("Source path cannot be empty")
-    if _URL_SCHEME_RE.match(raw) or raw.startswith(("\\\\", "//")):
-        raise ValueError("Intake accepts local paths only, not URLs or UNC paths")
-
-    candidate = Path(raw)
-    if ".." in candidate.parts:
-        raise ValueError(f"Path traversal is not allowed in source path: {raw!r}")
-
-    ads_tail = raw[2:] if os.name == "nt" and len(raw) >= 2 and raw[1] == ":" else raw
-    if ":" in ads_tail:
-        raise ValueError(f"Alternate data streams / invalid colons are not allowed: {raw!r}")
-
-    expanded = candidate.expanduser().absolute()
-    if not expanded.exists() and not expanded.is_symlink():
-        raise FileNotFoundError(f"Source path not found: {source_path}")
-
-    for part in reversed([expanded, *expanded.parents]):
-        if part.exists() or part.is_symlink():
-            if _is_link_or_reparse(part):
-                raise ValueError(f"Linked or reparse source paths are refused: {part}")
-
-    resolved = expanded.resolve(strict=True)
-    info = resolved.lstat()
-    if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
-        raise ValueError(f"Source path must be a regular file or directory: {resolved}")
-    return resolved
-
-
 def _expand_supported_dir_files(root_dir: Path) -> list[Path]:
     """Recursively collect supported files in deterministic order, skipping hidden/links."""
     discovered: list[tuple[str, Path]] = []
@@ -1048,10 +913,7 @@ def _expand_supported_dir_files(root_dir: Path) -> list[Path]:
             if dirname.startswith("."):
                 continue
             sub = current_path / dirname
-            try:
-                if _is_link_or_reparse(sub):
-                    continue
-            except OSError:
+            if is_link_or_reparse(sub):
                 continue
             safe_dirs.append(dirname)
         dirnames[:] = safe_dirs
@@ -1109,7 +971,7 @@ def _meaningful_source_tokens(bundle: dict[str, Any]) -> set[str]:
     for term in _extract_terms(combined):
         if len(term) < 2 or term.isdigit():
             continue
-        if term in _CJK_STOP_BIGRAMS or term in _EN_STOPWORDS:
+        if term in CJK_STOP_BIGRAMS or term in EN_STOPWORDS:
             continue
         tokens.add(term)
     return tokens
@@ -1428,7 +1290,7 @@ class ForestIngestLedger:
         if not str(tree).strip() or not str(branch).strip():
             raise ValueError("tree and branch cannot be empty")
 
-        now = _utc_now()
+        now = utc_now_iso()
         clean_leaf_ids = [str(item) for item in leaf_ids if str(item).strip()]
         clean_locators = [str(item) for item in locators if str(item).strip()]
 
@@ -1690,15 +1552,10 @@ def _extract_terms(text: str) -> list[str]:
     lowered = text.strip().casefold()
     if not lowered:
         return []
-    terms: list[str] = []
-    for run in _CJK_RUN_RE.findall(lowered):
-        if len(run) == 1:
-            terms.append(run)
-        else:
-            terms.extend(run[i : i + 2] for i in range(len(run) - 1))
-    without_cjk = _CJK_RUN_RE.sub(" ", lowered)
-    for token in _NON_CJK_TOKEN_RE.findall(without_cjk):
-        if token in _EN_STOPWORDS:
+    terms = list(iter_cjk_bigrams(lowered))
+    without_cjk = CJK_RUN_RE.sub(" ", lowered)
+    for token in NON_CJK_TOKEN_RE.findall(without_cjk):
+        if token in EN_STOPWORDS:
             continue
         if len(token) >= 2 or token.isdigit():
             terms.append(token)
@@ -1753,46 +1610,9 @@ def _build_query_profile(
     return dict(top_items), phrase
 
 
-def _count_bands(leaves: tuple[ParsedLeaf, ...] | list[ParsedLeaf]) -> dict[str, int]:
-    counts = {"short": 0, "medium": 0, "deep": 0, "oversized": 0, "empty": 0}
-    for leaf in leaves:
-        counts[leaf.size_band] = counts.get(leaf.size_band, 0) + 1
-    return counts
-
-
 def _scan_vault_branches(vault_root: Path) -> list[ParsedBranch]:
     """Scan `200_Area/<Tree>/*.md` branches safely, respecting EXCLUDED_TREE_DIRS and `_` skips."""
-    forest_dir = vault_root / FOREST_ROOT_DIR
-    if not forest_dir.exists():
-        return []
-    if not forest_dir.is_dir() or _is_link_or_reparse(forest_dir):
-        raise ValueError(f"Forest root must be a regular directory: {FOREST_ROOT_DIR}")
-
-    branches: list[ParsedBranch] = []
-    for entry in sorted(os.scandir(forest_dir), key=lambda item: item.name.casefold()):
-        if entry.name.startswith((".", "_")) or entry.name.casefold() in EXCLUDED_TREE_DIRS_FOLDED:
-            continue
-        tree_dir = forest_dir / entry.name
-        if _is_link_or_reparse(tree_dir) or not tree_dir.is_dir():
-            continue
-
-        for child in sorted(os.scandir(tree_dir), key=lambda item: item.name.casefold()):
-            if child.name.startswith((".", "_")):
-                continue
-            child_path = tree_dir / child.name
-            if _is_link_or_reparse(child_path) or child_path.is_dir():
-                continue
-            if not child.name.casefold().endswith(".md"):
-                continue
-
-            rel = f"{FOREST_ROOT_DIR}/{entry.name}/{child.name}"
-            raw_note = secure_read_source_bytes(vault_root, rel)
-            if not is_forest_branch(raw_note):
-                continue
-            parsed = parse_branch(entry.name, Path(child.name).stem, rel, raw_note)
-            branches.append(parsed)
-
-    return branches
+    return list(iter_vault_branches(vault_root))
 
 
 def suggest_forest_placement(
@@ -2019,7 +1839,7 @@ def suggest_forest_placement(
             "relative_path": branch.relative_path,
             "title": bf["title"],
             "leaf_count": len(branch.leaves),
-            "band_counts": _count_bands(branch.leaves),
+            "band_counts": count_size_bands(branch.leaves),
             "matched_leaf_count": len(matched_leaves),
             "top_leaf_heading": matched_leaves[0]["heading"] if matched_leaves else None,
             "score": round(branch_score, 4),
@@ -2166,7 +1986,7 @@ def _find_duplicate_asset_by_sha256(
             [
                 d
                 for d in dirnames
-                if not d.startswith(".") and not _is_link_or_reparse(current_path / d)
+                if not d.startswith(".") and not is_link_or_reparse(current_path / d)
             ],
             key=str.casefold,
         )
@@ -2230,7 +2050,7 @@ def attach_companion_asset(
     clean_name = _validate_single_segment(chosen_name, label="target_name")
 
     resolved_vault = Path(vault_root).expanduser().resolve()
-    if not resolved_vault.is_dir() or _is_link_or_reparse(resolved_vault):
+    if not resolved_vault.is_dir() or is_link_or_reparse(resolved_vault):
         raise ValueError(f"Vault root must be an existing regular directory: {vault_root}")
 
     forest_root = resolved_vault / FOREST_ROOT_DIR

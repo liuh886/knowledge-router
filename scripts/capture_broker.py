@@ -23,7 +23,13 @@ from forest_parser import (
     is_forest_branch,
 )
 from registry import FileLock, VaultConfig, VaultRegistry
-from secure_io import SecureParent, secure_read_bytes, validate_relative_path
+from secure_io import (
+    SecureParent,
+    canonical_json_sha256,
+    secure_read_bytes,
+    validate_relative_path,
+    write_all,
+)
 from text_document import newline_style as _newline_style
 
 _PLAN_SCHEMA = 3
@@ -132,18 +138,10 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _canonical_hash(payload: dict[str, Any]) -> str:
-    return _sha256(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    )
-
-
 def _plan_hash(plan: CapturePlan) -> str:
     raw = plan.to_dict()
     raw.pop("plan_sha256", None)
-    return _canonical_hash(raw)
+    return canonical_json_sha256(raw, compact=True)
 
 
 def _validate_plan(plan: CapturePlan, *, check_expiry: bool = True) -> None:
@@ -178,7 +176,7 @@ def _validate_plan(plan: CapturePlan, *, check_expiry: bool = True) -> None:
         "payload_sha256": plan.payload_sha256,
         "expected_sha256": plan.expected_sha256,
     }
-    if _canonical_hash(request) != plan.request_fingerprint:
+    if canonical_json_sha256(request, compact=True) != plan.request_fingerprint:
         raise RuntimeError("Capture plan was modified after preview (request fingerprint mismatch)")
     if _plan_hash(plan) != plan.plan_sha256:
         raise RuntimeError("Capture plan was modified after preview")
@@ -417,7 +415,7 @@ def create_capture_plan(
         bom=bom,
         newline={"\n": "LF", "\r\n": "CRLF", "\r": "CR"}[newline],
         idempotency_key=key,
-        request_fingerprint=_canonical_hash(request),
+        request_fingerprint=canonical_json_sha256(request, compact=True),
         local_timestamp=local_now.isoformat(),
         timezone_offset=local_now.strftime("%z"),
         created_at=created.isoformat(),
@@ -435,11 +433,7 @@ def _persist_plan(registry: VaultRegistry, config: VaultConfig, plan: CapturePla
     with registry.guard_vault_state(config) as state_guard:
         descriptor = state_guard.create_new(name=f"plan.{plan.plan_id}.json")
         try:
-            written = os.write(descriptor, payload_bytes)
-            if written != len(payload_bytes):
-                raise ShortWriteError(
-                    f"Short plan write: wrote {written} of {len(payload_bytes)} bytes"
-                )
+            write_all(descriptor, payload_bytes)
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
@@ -517,7 +511,7 @@ def create_document_plan(
             bom=bom,
             newline={"\n": "LF", "\r\n": "CRLF", "\r": "CR"}[newline],
             idempotency_key=key,
-            request_fingerprint=_canonical_hash(request),
+            request_fingerprint=canonical_json_sha256(request, compact=True),
             local_timestamp=local_now.isoformat(),
             timezone_offset=local_now.strftime("%z"),
             created_at=created.isoformat(),

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -15,7 +14,7 @@ from typing import Any, Callable
 from capture_broker import CapturePlan, create_document_plan, load_capture_plan
 from mutation_service import commit_and_refresh
 from registry import FileLock, VaultConfig, VaultRegistry
-from secure_io import secure_read_bytes
+from secure_io import canonical_json_sha256, secure_read_bytes, write_all
 from text_document import TextDocument, append_section
 from triage_engine import ContactResolver, TagClassifier, format_triage_summary, render_triage
 from todo_time import SHANGHAI, normalize_todo_time
@@ -30,12 +29,6 @@ STREAMS = {
     "biography": ("200_Area/Biography", "biography", "个人经历记录", "biography-chronicle"),
     "investment": ("200_Area/Investment", "investment", "投资待核实记录", "investment-intake"),
 }
-
-
-def _hash(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
-    ).hexdigest()
 
 
 def plan_summary(plan: CapturePlan) -> dict[str, Any]:
@@ -92,7 +85,8 @@ def _execute(
     if idempotency_key is not None and not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", idempotency_key):
         raise ValueError("Invalid idempotency key")
     key = idempotency_key or uuid.uuid4().hex
-    filename = f"workflow.{_hash(key)}.json"
+    key_hash = canonical_json_sha256(key)
+    filename = f"workflow.{key_hash}.json"
     state = registry.vault_state_dir(config)
     with registry.guard_vault_state(config) as guard:
         with FileLock(state / ".workflow.lock", pinned_parent=guard):
@@ -108,31 +102,30 @@ def _execute(
                     proposal.path,
                     proposal.content,
                     expected_sha256=proposal.expected_sha256,
-                    idempotency_key=f"workflow:{_hash(key)}",
+                    idempotency_key=f"workflow:{key_hash}",
                 )
                 record = {
                     "schema_version": 1,
                     "vault_id": config.id,
-                    "request_sha256": _hash(request),
+                    "request_sha256": canonical_json_sha256(request),
                     "plan_id": plan.plan_id,
                     "plan_sha256": plan.plan_sha256,
                     "metadata": proposal.metadata,
                 }
                 encoded = json.dumps(
-                    {**record, "checksum": _hash(record)}, ensure_ascii=False
+                    {**record, "checksum": canonical_json_sha256(record)}, ensure_ascii=False
                 ).encode()
                 fd = guard.create_new(name=filename)
                 try:
-                    if os.write(fd, encoded) != len(encoded):
-                        raise OSError("Short workflow intent write")
+                    write_all(fd, encoded)
                     os.fsync(fd)
                 finally:
                     os.close(fd)
             else:
                 checksum = record.pop("checksum", None)
-                if checksum != _hash(record) or record.get("vault_id") != config.id:
+                if checksum != canonical_json_sha256(record) or record.get("vault_id") != config.id:
                     raise ValueError("Workflow intent checksum or Vault binding mismatch")
-                if record.get("request_sha256") != _hash(request):
+                if record.get("request_sha256") != canonical_json_sha256(request):
                     raise ValueError(
                         "Idempotency key is already bound to a different workflow request"
                     )
@@ -386,7 +379,7 @@ def drain_quick_capture_buffer(
         else:
             continue
         occurrences[entry] += 1
-        key = "buffer:" + _hash([path, entry, occurrences[entry]])
+        key = "buffer:" + canonical_json_sha256([path, entry, occurrences[entry]])
 
         def prepare() -> DocumentProposal:
             # Imports preserve the source entry verbatim instead of re-stamping/re-tagging it.

@@ -20,6 +20,8 @@ portable description; substitute your own Vault and state-root paths.
 
 Production state defaults to `~/.knowledge-router/vaults` (or legacy `~/.ductor/vaults`,
 configurable via `KNOWLEDGE_ROUTER_STATE_ROOT`) and is deliberately kept outside the Vault.
+The compatibility `--state-root` option accepts only the operating-system temporary directory tree
+for isolated tests.
 It contains:
 
 - `registry.json`: Vault roots, write policy, active index/catalog pointers.
@@ -71,3 +73,10 @@ into explicit declarations.
 
 Vault `*.workflow.md` documents are evidence/descriptions, not executable automation.
 Their path claims may be stale.
+
+## Frozen runtime releases & operations
+
+- **Frozen runtime selection**: Installed launchers and packaged console calls select the verified frozen runtime recorded in `references/local_source.json` when configured; do not patch stale parallel scripts. `--runtime-info` discloses the executing fingerprint; `runtime status` discloses the selected release (read that release's `SKILL.md`/`references/` for its operating contract). Direct `python <editable-repo>/scripts/knowledge_router.py` remains explicit development mode, and `KNOWLEDGE_ROUTER_SOURCE_MODE=1` opts packaged calls into source mode. Source edits require an explicit `runtime build` → `verify` → `activate` cycle (or `rollback`) to reach the active runtime. See [docs/runtime-releases.zh.md](../docs/runtime-releases.zh.md).
+- **Maintenance cycles**: `maintain --vault NAME --with-tick --json` runs the sequential cycle (external index refresh/audit → link/orphan diagnostics → `contexts tick`), writes durable started/completed/failed receipts, updates the successful baseline only after a validated complete cycle, and serializes same-Vault callers. `maintain --all [--audit-only] --json` runs attached Vaults in stable order without one failing Vault suppressing later ones; `--details` / `--detail-limit N` control forensic expansion.
+- **Backups & checkpoints**: `checkpoint --source-root <skill-root> --backup-root <dir>` and `backup --vault NAME --backup-root <dir>` archive only allowlisted Router files/state (excluding rebuildable indexes and locks). `restore --archive <zip> --target <temp-target>` verifies/rehearses only into an isolated target and never overwrites live state.
+- **Latency benchmarking**: `python scripts/context_latency.py --state-root <state> --vault NAME --selector <context-id> --query "..." --budget-ms <budget>` reports process-inclusive p50/p95 and failures; any supplied budget is machine/Vault-specific, not a universal SLA.

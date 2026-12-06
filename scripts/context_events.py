@@ -15,17 +15,12 @@ from typing import Any
 
 from capture_broker import create_capture_plan, load_capture_plan
 from context_manager import _scope, _under, discover_contexts
-from context_store import load_context_version
+from context_store import load_context_version, read_checksummed_json
 from fts_indexer import scan_notes
 from registry import VaultConfig, VaultRegistry
 from route_engine import RoutingResult
+from secure_io import canonical_json_sha256, write_all
 from secure_io import secure_read_source_bytes as secure_read_bytes
-
-
-def _hash(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
-    ).hexdigest()
 
 
 def _filename(event_id: str, stage: str) -> str:
@@ -38,25 +33,13 @@ def _read(
     registry: VaultRegistry, config: VaultConfig, event_id: str, stage: str
 ) -> dict[str, Any] | None:
     with registry.guard_vault_state(config) as guard:
-        try:
-            fd = guard.open_existing(writable=False, name=_filename(event_id, stage))
-        except FileNotFoundError:
-            return None
-        try:
-            chunks = []
-            while chunk := os.read(fd, 1024 * 1024):
-                chunks.append(chunk)
-        finally:
-            os.close(fd)
-    data = json.loads(b"".join(chunks).decode("utf-8"))
-    checksum = data.pop("checksum", None)
-    if (
-        checksum != _hash(data)
-        or data.get("vault_id") != config.id
-        or data.get("event_id") != event_id
-    ):
-        raise ValueError("Context event checksum or binding mismatch")
-    return data
+        return read_checksummed_json(
+            guard,
+            _filename(event_id, stage),
+            vault_id=config.id,
+            label="Context event",
+            expected_fields={"event_id": event_id},
+        )
 
 
 def _publish(
@@ -71,14 +54,15 @@ def _publish(
     import uuid
 
     data = {"schema_version": 1, "vault_id": config.id, "event_id": event_id, **value}
-    payload = json.dumps({**data, "checksum": _hash(data)}, ensure_ascii=False).encode("utf-8")
+    payload = json.dumps(
+        {**data, "checksum": canonical_json_sha256(data)}, ensure_ascii=False
+    ).encode("utf-8")
     state = registry.vault_state_dir(config)
     temporary = f"context-event-tmp.{uuid.uuid4().hex}.json"
     with registry.guard_vault_state(config) as guard:
         fd = guard.create_new(name=temporary)
         try:
-            if os.write(fd, payload) != len(payload):
-                raise OSError("Short Context event record write")
+            write_all(fd, payload)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -122,10 +106,10 @@ def preview_event(
     if state_change is not None:
         state_change = normalize_change(state_change, selected)
         request["state_change"] = state_change
-    event_id = _hash([config.id, idempotency_key])[:32]
+    event_id = canonical_json_sha256([config.id, idempotency_key])[:32]
     previous = _read(registry, config, event_id, "plan")
     if previous is not None:
-        if previous["request_hash"] != _hash(request):
+        if previous["request_hash"] != canonical_json_sha256(request):
             raise ValueError("Context event key is already bound to a different request")
         return inspect_event(registry, config, event_id)
     version = load_context_version(registry, config)
@@ -171,7 +155,7 @@ def preview_event(
         event_id,
         "plan",
         {
-            "request_hash": _hash(request),
+            "request_hash": canonical_json_sha256(request),
             "plan_id": plan.plan_id,
             "plan_sha256": plan.plan_sha256,
             "definition_revision": version["revision"] if version else None,
@@ -182,7 +166,7 @@ def preview_event(
             "state_change": state_change,
         },
     )
-    if stored["request_hash"] != _hash(request):
+    if stored["request_hash"] != canonical_json_sha256(request):
         raise ValueError("Context event key was concurrently bound to another request")
     return inspect_event(registry, config, event_id)
 

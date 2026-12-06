@@ -2,47 +2,53 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-from datetime import UTC, datetime
 from typing import Any
 
 from context_manager import discover_contexts, extract_tags, passes_filters
 from fts_indexer import ScanReport, scan_notes
 from registry import FileLock, VaultConfig, VaultRegistry, atomic_json_write
+from secure_io import canonical_json_sha256 as _digest
+from secure_io import utc_now_iso
 
 _FILENAME = "context_definitions.json"
 
 
-def _digest(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
-    ).hexdigest()
+def read_checksummed_json(
+    guard: Any,
+    filename: str,
+    *,
+    vault_id: str,
+    label: str,
+    expected_fields: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Read a vault-bound checksummed JSON record via an active state guard, or None if absent."""
+    try:
+        raw = guard.read_bytes(name=filename)
+    except FileNotFoundError:
+        return None
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid {label}")
+    checksum = data.pop("checksum", None)
+    if checksum != _digest(data) or data.get("vault_id") != vault_id:
+        raise ValueError(f"{label} checksum or Vault binding mismatch")
+    for key, expected in (expected_fields or {}).items():
+        if data.get(key) != expected:
+            raise ValueError(f"{label} checksum or binding mismatch")
+    return data
 
 
 def _read(config: VaultConfig, guard: Any) -> dict[str, Any]:
-    try:
-        descriptor = guard.open_existing(writable=False, name=_FILENAME)
-    except FileNotFoundError:
+    data = read_checksummed_json(
+        guard,
+        _FILENAME,
+        vault_id=config.id,
+        label="Context store",
+        expected_fields={"schema_version": 1},
+    )
+    if data is None:
         return {"schema_version": 1, "vault_id": config.id, "versions": []}
-    try:
-        chunks = []
-        while chunk := os.read(descriptor, 1024 * 1024):
-            chunks.append(chunk)
-        raw = b"".join(chunks)
-    finally:
-        os.close(descriptor)
-    data = json.loads(raw.decode("utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("Invalid Context store")
-    checksum = data.pop("checksum", None)
-    if (
-        checksum != _digest(data)
-        or data.get("vault_id") != config.id
-        or data.get("schema_version") != 1
-    ):
-        raise ValueError("Context store checksum or Vault binding mismatch")
     versions = data.get("versions")
     if not isinstance(versions, list) or any(
         not isinstance(v, dict) or v.get("revision") != i
@@ -208,7 +214,7 @@ def register_contexts(
                 )
             revision = {
                 "revision": current_revision + 1,
-                "recorded_at": datetime.now(UTC).isoformat(),
+                "recorded_at": utc_now_iso(),
                 "definitions": normalized,
                 "bindings": _bindings(normalized, scan),
                 "source_generation": catalog["source_generation"],

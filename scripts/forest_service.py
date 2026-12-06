@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import stat
-from collections.abc import Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,10 +33,11 @@ from forest_intake import (
     suggest_forest_placement,
 )
 from forest_parser import (
+    CJK_RUN_RE,
     DEFAULT_CJK_CPM,
     DEFAULT_EN_WPM,
-    EXCLUDED_TREE_DIRS_FOLDED,
     FOREST_ROOT_DIR,
+    NON_CJK_TOKEN_RE,
     VALID_SIZE_BANDS,
     ParsedBranch,
     ParsedLeaf,
@@ -47,12 +46,16 @@ from forest_parser import (
     build_insert_leaf,
     build_replace_leaf,
     build_split_leaf,
+    count_size_bands,
     estimate_spoken_duration,
     is_forest_branch,
+    iter_cjk_bigrams,
+    iter_vault_branches,
     lint_branch,
     parse_branch,
     parse_leaf_selector,
     render_new_branch,
+    select_leaf,
     speaking_rate_basis,
     validate_branch_name,
     validate_tree_name,
@@ -66,15 +69,15 @@ from memory_service import DocumentProposal, _execute, plan_summary
 from registry import VaultConfig, VaultRegistry
 from secure_io import (
     ensure_directory_tree,
+    is_link_or_reparse,
     is_reparse,
     secure_read_bytes,
     secure_read_source_bytes,
+    utc_now_iso,
 )
 from text_document import TextDocument
 import vault_service
 
-_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+")
-_NON_CJK_TOKEN_RE = re.compile(r"[a-z0-9]+(?:['’-][a-z0-9]+)*")
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
 _MOC_SYNC_START = "<!-- kr:moc-sync:start -->"
 _MOC_SYNC_END = "<!-- kr:moc-sync:end -->"
@@ -112,11 +115,6 @@ def _extract_wikilink_targets(text: str) -> tuple[set[str], set[str]]:
         for part in parts:
             segments.add(part.casefold())
     return basenames, segments
-
-
-def _is_link_or_reparse(path: Path) -> bool:
-    info = path.lstat()
-    return stat.S_ISLNK(info.st_mode) or is_reparse(info)
 
 
 def leaf_evidence_envelope(
@@ -157,87 +155,38 @@ def _scan_forest(
     en_wpm: int = DEFAULT_EN_WPM,
     include_heading: bool = True,
 ) -> dict[str, Any]:
-    root = config.root_path
-    forest_dir = root / FOREST_ROOT_DIR
-    checked_at = datetime.now(UTC).isoformat()
-    trees: list[dict[str, Any]] = []
+    checked_at = utc_now_iso()
+    unmigrated_counts: dict[str, int] = {}
     branches: list[ParsedBranch] = []
+    branches_by_tree: dict[str, list[ParsedBranch]] = {}
     structural_findings: list[dict[str, Any]] = []
 
-    if tree is not None:
-        tree = validate_tree_name(tree)
+    for parsed in iter_vault_branches(
+        config.root_path,
+        tree=tree,
+        cjk_cpm=cjk_cpm,
+        en_wpm=en_wpm,
+        include_heading=include_heading,
+        unmigrated_counts=unmigrated_counts,
+    ):
+        branches.append(parsed)
+        branches_by_tree.setdefault(parsed.tree, []).append(parsed)
+        structural_findings.extend(lint_branch(parsed))
 
-    if not forest_dir.exists():
-        if tree is not None:
-            raise FileNotFoundError(f"Forest tree not found: {tree}")
-        return {
-            "checked_at": checked_at,
-            "trees": trees,
-            "branches": branches,
-            "findings": structural_findings,
-        }
-
-    if not forest_dir.is_dir() or _is_link_or_reparse(forest_dir):
-        raise ValueError(f"Forest root must be a regular directory: {FOREST_ROOT_DIR}")
-
-    for entry in sorted(os.scandir(forest_dir), key=lambda item: item.name.casefold()):
-        if entry.name.startswith((".", "_")) or entry.name.casefold() in EXCLUDED_TREE_DIRS_FOLDED:
-            continue
-        entry_path = forest_dir / entry.name
-        if _is_link_or_reparse(entry_path) or not entry_path.is_dir():
-            continue
-        if tree is not None and entry.name != tree:
-            continue
-
-        tree_branches: list[ParsedBranch] = []
-        unmigrated_count = 0
-        for child in sorted(os.scandir(entry_path), key=lambda item: item.name.casefold()):
-            if child.name.startswith((".", "_")):
-                continue
-            child_path = entry_path / child.name
-            if _is_link_or_reparse(child_path) or child_path.is_dir():
-                continue
-            if not child.name.casefold().endswith(".md"):
-                continue
-
-            rel = f"{FOREST_ROOT_DIR}/{entry.name}/{child.name}"
-            raw_note = secure_read_source_bytes(root, rel)
-            if not is_forest_branch(raw_note):
-                unmigrated_count += 1
-                continue
-
-            stem = Path(child.name).stem
-            parsed = parse_branch(
-                entry.name,
-                stem,
-                rel,
-                raw_note,
-                cjk_cpm=cjk_cpm,
-                en_wpm=en_wpm,
-                include_heading=include_heading,
-            )
-            tree_branches.append(parsed)
-            branches.append(parsed)
-            structural_findings.extend(lint_branch(parsed))
-
-        if not tree_branches:
-            continue
-
+    trees: list[dict[str, Any]] = []
+    for tree_name, tree_branches in branches_by_tree.items():
         tree_leaves = [leaf for b in tree_branches for leaf in b.leaves]
         trees.append(
             {
-                "tree": entry.name,
-                "relative_path": f"{FOREST_ROOT_DIR}/{entry.name}",
+                "tree": tree_name,
+                "relative_path": f"{FOREST_ROOT_DIR}/{tree_name}",
                 "branch_count": len(tree_branches),
-                "unmigrated_note_count": unmigrated_count,
+                "unmigrated_note_count": unmigrated_counts.get(tree_name, 0),
                 "leaf_count": len(tree_leaves),
-                "band_counts": _count_bands(tree_leaves),
+                "band_counts": count_size_bands(tree_leaves),
                 "total_duration_sec": round(sum(leaf.duration_sec for leaf in tree_leaves), 1),
             }
         )
-
-    if tree is not None and not trees:
-        raise FileNotFoundError(f"Forest tree not found (no `type: branch` notes): {tree}")
 
     return {
         "checked_at": checked_at,
@@ -245,13 +194,6 @@ def _scan_forest(
         "branches": branches,
         "findings": structural_findings,
     }
-
-
-def _count_bands(leaves: list[ParsedLeaf] | tuple[ParsedLeaf, ...]) -> dict[str, int]:
-    counts = {"short": 0, "medium": 0, "deep": 0, "oversized": 0, "empty": 0}
-    for leaf in leaves:
-        counts[leaf.size_band] = counts.get(leaf.size_band, 0) + 1
-    return counts
 
 
 def list_trees(
@@ -295,7 +237,7 @@ def list_branches(
                 "file_sha256": branch.file_sha256,
                 "title": str(branch.frontmatter.get("title", branch.branch)),
                 "leaf_count": len(branch.leaves),
-                "band_counts": _count_bands(branch.leaves),
+                "band_counts": count_size_bands(branch.leaves),
                 "total_duration_sec": round(
                     sum(leaf.duration_sec for leaf in branch.leaves), 1
                 ),
@@ -355,18 +297,9 @@ def list_leaves(
 
 def _query_terms(query: str) -> list[str]:
     lowered = query.strip().casefold()
-    terms: list[str] = []
-    for run in _CJK_RUN_RE.findall(lowered):
-        if len(run) == 1:
-            terms.append(run)
-        else:
-            terms.extend(run[i : i + 2] for i in range(len(run) - 1))
-    terms.extend(_NON_CJK_TOKEN_RE.findall(_CJK_RUN_RE.sub(" ", lowered)))
-    deduped: list[str] = []
-    for term in terms:
-        if term not in deduped:
-            deduped.append(term)
-    return deduped
+    terms = list(iter_cjk_bigrams(lowered))
+    terms.extend(NON_CJK_TOKEN_RE.findall(CJK_RUN_RE.sub(" ", lowered)))
+    return list(dict.fromkeys(terms))
 
 
 def search_leaves(
@@ -531,7 +464,7 @@ def check_forest(
         "branch_count": len(scan["branches"]),
         "unmigrated_note_count": unmigrated_note_count,
         "leaf_count": len(all_leaves),
-        "band_counts": _count_bands(all_leaves),
+        "band_counts": count_size_bands(all_leaves),
         "warning_count": warning_count,
         "info_count": info_count,
         "finding_count": len(findings),
@@ -572,28 +505,6 @@ def audit_forest(
     }
 
 
-def _resolve_leaf_for_read(
-    parsed_branch: ParsedBranch, heading: str, occurrence: int | None
-) -> ParsedLeaf:
-    matches = [leaf for leaf in parsed_branch.leaves if leaf.heading == heading]
-    if not matches:
-        raise ValueError(f"Leaf not found: {parsed_branch.tree}/{parsed_branch.branch}#{heading}")
-    if occurrence is None:
-        if len(matches) > 1:
-            raise ValueError(
-                f"Ambiguous duplicate leaf heading '{heading}' in "
-                f"{parsed_branch.tree}/{parsed_branch.branch}; specify ~occurrence"
-            )
-        return matches[0]
-    for leaf in matches:
-        if leaf.occurrence == occurrence:
-            return leaf
-    raise ValueError(
-        f"Leaf occurrence #{occurrence} not found: "
-        f"{parsed_branch.tree}/{parsed_branch.branch}#{heading}"
-    )
-
-
 def assemble_leaves(
     registry: VaultRegistry,
     config: VaultConfig,
@@ -628,7 +539,7 @@ def assemble_leaves(
         parsed_branch = by_branch.get((tree_name, branch_stem))
         if parsed_branch is None:
             raise ValueError(f"Forest branch not found for leaf {selector!r}")
-        leaf = _resolve_leaf_for_read(parsed_branch, heading, occurrence)
+        leaf = select_leaf(parsed_branch, heading, occurrence)
         envelope = leaf_evidence_envelope(
             config, leaf, parsed_branch.file_sha256, checked_at=checked_at
         )
@@ -699,13 +610,24 @@ def _require_tree_dir(config: VaultConfig, tree_name: str) -> str:
     return clean_tree
 
 
-def _require_branch_doc(config: VaultConfig, rel_path: str) -> TextDocument:
+def _require_branch_doc(
+    config: VaultConfig,
+    rel_path: str,
+    *,
+    expected_sha256: str | None = None,
+) -> TextDocument:
     raw = secure_read_bytes(config.root_path, rel_path)
     if not is_forest_branch(raw):
         raise ValueError(
             f"Target note is not a Forest branch (missing `type: branch` frontmatter): {rel_path}"
         )
-    return TextDocument(raw)
+    doc = TextDocument(raw)
+    if expected_sha256 is not None and doc.checksum != expected_sha256:
+        raise RuntimeError(
+            f"Compare-and-swap failed for {rel_path}: "
+            f"expected {expected_sha256}, found {doc.checksum}"
+        )
+    return doc
 
 
 def init_tree(
@@ -728,7 +650,7 @@ def init_tree(
         forest_info = forest_root.lstat()
     except FileNotFoundError:
         raise FileNotFoundError(f"Forest root directory does not exist: {FOREST_ROOT_DIR}") from None
-    if not stat.S_ISDIR(forest_info.st_mode) or _is_link_or_reparse(forest_root):
+    if not stat.S_ISDIR(forest_info.st_mode) or is_link_or_reparse(forest_root):
         raise ValueError(f"Forest root must be a regular directory: {FOREST_ROOT_DIR}")
 
     tree_dir = forest_root / clean_tree
@@ -791,7 +713,7 @@ def add_branch(
             clean_tree, clean_branch, rel_path, payload, cjk_cpm=cjk_cpm, en_wpm=en_wpm
         )
         findings = lint_branch(parsed)
-        band_counts = _count_bands(parsed.leaves)
+        band_counts = count_size_bands(parsed.leaves)
         total_sec = round(sum(leaf.duration_sec for leaf in parsed.leaves), 1)
         warning_count = sum(1 for item in findings if item["severity"] == "warning")
         info_count = sum(1 for item in findings if item["severity"] == "info")
@@ -886,12 +808,7 @@ def add_leaf(
     estimate_spoken_duration(heading, body, cjk_cpm=cjk_cpm, en_wpm=en_wpm)
 
     def prepare() -> DocumentProposal:
-        doc = _require_branch_doc(config, rel_path)
-        if expected_sha256 is not None and doc.checksum != expected_sha256:
-            raise RuntimeError(
-                f"Compare-and-swap failed for {rel_path}: "
-                f"expected {expected_sha256}, found {doc.checksum}"
-            )
+        doc = _require_branch_doc(config, rel_path, expected_sha256=expected_sha256)
         if targeted:
             parsed_before = parse_branch(
                 clean_tree, clean_branch, rel_path, doc.raw, cjk_cpm=cjk_cpm, en_wpm=en_wpm
@@ -992,19 +909,14 @@ def add_leaves(
     estimate_spoken_duration("", "", cjk_cpm=cjk_cpm, en_wpm=en_wpm)
 
     def prepare() -> DocumentProposal:
-        doc = _require_branch_doc(config, rel_path)
-        if expected_sha256 is not None and doc.checksum != expected_sha256:
-            raise RuntimeError(
-                f"Compare-and-swap failed for {rel_path}: "
-                f"expected {expected_sha256}, found {doc.checksum}"
-            )
+        doc = _require_branch_doc(config, rel_path, expected_sha256=expected_sha256)
         pre_append_line_count = len(doc.text.splitlines())
         updated = build_batch_append_leaves(doc, normalized_leaves)
         parsed_after = parse_branch(
             clean_tree, clean_branch, rel_path, updated, cjk_cpm=cjk_cpm, en_wpm=en_wpm
         )
         findings = lint_branch(parsed_after)
-        band_counts = _count_bands(parsed_after.leaves)
+        band_counts = count_size_bands(parsed_after.leaves)
         total_sec = round(sum(leaf.duration_sec for leaf in parsed_after.leaves), 1)
         added_leaves = [
             leaf for leaf in parsed_after.leaves if leaf.line_start > pre_append_line_count
@@ -1064,6 +976,54 @@ def add_leaves(
     )
 
 
+def _commit_branch_mutation(
+    registry: VaultRegistry,
+    config: VaultConfig,
+    leaf_id: str,
+    *,
+    operation: str,
+    request_extra: dict[str, Any],
+    mutate: Callable[[TextDocument, str, str, str, str, int | None], tuple[bytes, dict[str, Any]]],
+    expected_sha256: str | None = None,
+    preview: bool = False,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Validate leaf selector, enforce branch CAS, build DocumentProposal, and run broker."""
+    tree_name, branch_stem, heading, occurrence = parse_leaf_selector(leaf_id)
+    _require_tree_dir(config, tree_name)
+    rel_path = f"{FOREST_ROOT_DIR}/{tree_name}/{branch_stem}.md"
+
+    def prepare() -> DocumentProposal:
+        doc = _require_branch_doc(config, rel_path, expected_sha256=expected_sha256)
+        updated, extra_metadata = mutate(doc, tree_name, branch_stem, rel_path, heading, occurrence)
+        return DocumentProposal(
+            path=rel_path,
+            content=updated,
+            expected_sha256=doc.checksum,
+            metadata={
+                "operation": operation,
+                "tree": tree_name,
+                "branch": branch_stem,
+                "relative_path": rel_path,
+                **extra_metadata,
+            },
+        )
+
+    return _execute(
+        registry,
+        config,
+        {
+            "operation": operation,
+            "leaf_id": leaf_id,
+            **request_extra,
+            "expected_sha256": expected_sha256,
+        },
+        prepare,
+        preview=preview,
+        idempotency_key=idempotency_key,
+    )
+
+
 def replace_leaf(
     registry: VaultRegistry,
     config: VaultConfig,
@@ -1078,17 +1038,15 @@ def replace_leaf(
     en_wpm: int = DEFAULT_EN_WPM,
 ) -> dict[str, Any]:
     """Replace one leaf section inside a verified `type: branch` note."""
-    tree_name, branch_stem, heading, occurrence = parse_leaf_selector(leaf_id)
-    _require_tree_dir(config, tree_name)
-    rel_path = f"{FOREST_ROOT_DIR}/{tree_name}/{branch_stem}.md"
 
-    def prepare() -> DocumentProposal:
-        doc = _require_branch_doc(config, rel_path)
-        if expected_sha256 is not None and doc.checksum != expected_sha256:
-            raise RuntimeError(
-                f"Compare-and-swap failed for {rel_path}: "
-                f"expected {expected_sha256}, found {doc.checksum}"
-            )
+    def _mutate(
+        doc: TextDocument,
+        tree_name: str,
+        branch_stem: str,
+        rel_path: str,
+        heading: str,
+        occurrence: int | None,
+    ) -> tuple[bytes, dict[str, Any]]:
         updated, old_leaf = build_replace_leaf(
             doc,
             tree_name,
@@ -1103,39 +1061,30 @@ def replace_leaf(
         metrics = estimate_spoken_duration(
             final_heading, body, cjk_cpm=cjk_cpm, en_wpm=en_wpm
         )
-        return DocumentProposal(
-            path=rel_path,
-            content=updated,
-            expected_sha256=doc.checksum,
-            metadata={
-                "operation": "forest_replace_leaf",
-                "tree": tree_name,
-                "branch": branch_stem,
-                "relative_path": rel_path,
-                "replaced_leaf_id": old_leaf.leaf_id,
-                "heading": final_heading,
-                "duration_sec": metrics["duration_sec"],
-                "size_band": metrics["size_band"],
-                "speaking_rate_basis": metrics["speaking_rate_basis"],
-                "srp_hint": _srp_hint(metrics["size_band"], metrics["duration_sec"]),
-                "message": (
-                    f"Replaced leaf '{old_leaf.leaf_id}' -> '{final_heading}' "
-                    f"({metrics['duration_sec']}s, {metrics['size_band']})"
-                ),
-            },
-        )
+        return updated, {
+            "replaced_leaf_id": old_leaf.leaf_id,
+            "heading": final_heading,
+            "duration_sec": metrics["duration_sec"],
+            "size_band": metrics["size_band"],
+            "speaking_rate_basis": metrics["speaking_rate_basis"],
+            "srp_hint": _srp_hint(metrics["size_band"], metrics["duration_sec"]),
+            "message": (
+                f"Replaced leaf '{old_leaf.leaf_id}' -> '{final_heading}' "
+                f"({metrics['duration_sec']}s, {metrics['size_band']})"
+            ),
+        }
 
-    return _execute(
+    return _commit_branch_mutation(
         registry,
         config,
-        {
-            "operation": "forest_replace_leaf",
-            "leaf_id": leaf_id,
+        leaf_id,
+        operation="forest_replace_leaf",
+        request_extra={
             "new_heading": new_heading.strip() if new_heading is not None else None,
             "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-            "expected_sha256": expected_sha256,
         },
-        prepare,
+        mutate=_mutate,
+        expected_sha256=expected_sha256,
         preview=preview,
         idempotency_key=idempotency_key,
     )
@@ -1156,17 +1105,15 @@ def split_leaf(
     """Split one leaf into two or more ordered `##` leaves inside a `type: branch` note."""
     if len(parts) < 2:
         raise ValueError("split-leaf requires at least 2 parts")
-    tree_name, branch_stem, heading, occurrence = parse_leaf_selector(leaf_id)
-    _require_tree_dir(config, tree_name)
-    rel_path = f"{FOREST_ROOT_DIR}/{tree_name}/{branch_stem}.md"
 
-    def prepare() -> DocumentProposal:
-        doc = _require_branch_doc(config, rel_path)
-        if expected_sha256 is not None and doc.checksum != expected_sha256:
-            raise RuntimeError(
-                f"Compare-and-swap failed for {rel_path}: "
-                f"expected {expected_sha256}, found {doc.checksum}"
-            )
+    def _mutate(
+        doc: TextDocument,
+        tree_name: str,
+        branch_stem: str,
+        rel_path: str,
+        heading: str,
+        occurrence: int | None,
+    ) -> tuple[bytes, dict[str, Any]]:
         updated, old_leaf = build_split_leaf(
             doc,
             tree_name,
@@ -1189,35 +1136,26 @@ def split_leaf(
                     "srp_hint": _srp_hint(metrics["size_band"], metrics["duration_sec"]),
                 }
             )
-        return DocumentProposal(
-            path=rel_path,
-            content=updated,
-            expected_sha256=doc.checksum,
-            metadata={
-                "operation": "forest_split_leaf",
-                "tree": tree_name,
-                "branch": branch_stem,
-                "relative_path": rel_path,
-                "source_leaf_id": old_leaf.leaf_id,
-                "parts": part_summaries,
-                "speaking_rate_basis": speaking_rate_basis(cjk_cpm=cjk_cpm, en_wpm=en_wpm),
-                "message": f"Split '{old_leaf.leaf_id}' into {len(part_summaries)} leaves",
-            },
-        )
+        return updated, {
+            "source_leaf_id": old_leaf.leaf_id,
+            "parts": part_summaries,
+            "speaking_rate_basis": speaking_rate_basis(cjk_cpm=cjk_cpm, en_wpm=en_wpm),
+            "message": f"Split '{old_leaf.leaf_id}' into {len(part_summaries)} leaves",
+        }
 
-    return _execute(
+    return _commit_branch_mutation(
         registry,
         config,
-        {
-            "operation": "forest_split_leaf",
-            "leaf_id": leaf_id,
+        leaf_id,
+        operation="forest_split_leaf",
+        request_extra={
             "parts": [
                 {"heading": h.strip(), "body_sha256": hashlib.sha256(b.encode("utf-8")).hexdigest()}
                 for h, b in parts
             ],
-            "expected_sha256": expected_sha256,
         },
-        prepare,
+        mutate=_mutate,
+        expected_sha256=expected_sha256,
         preview=preview,
         idempotency_key=idempotency_key,
     )

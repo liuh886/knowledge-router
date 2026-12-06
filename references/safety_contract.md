@@ -76,10 +76,12 @@ are evidence only with exact hashes and working-tree-aware revisions.
 
 ## Incremental projection inheritance (2026-10-25)
 
-Only a whole-file SHA-256 receipt issued by construction/validation can authorize
-fast byte inheritance of an immutable index. The receipt binds Vault, schema and
-source generation; actual copied bytes must match. Missing receipts require full
-projection validation, and invalid receipts/bases rebuild. No mtime/size-only source
-skipping is permitted. Source completeness and the second full hash scan remain
-activation gates. Candidate/receipt publication precede pointer activation; failure
-leaves the prior pointer and retry semantics intact. Explicit sync --full rebuilds.
+Only a whole-file SHA-256 receipt (`index.*.verified.json`) issued by construction/validation can
+authorize fast byte inheritance of an immutable index. The receipt is a reconstructible cache—not a
+fact or manual approval record—so never hand-create receipt hashes to bless an unknown cache. It
+binds Vault, schema and source generation; actual copied bytes must match. Missing receipts require
+full projection validation, and invalid receipts/bases rebuild. No mtime/size-only source skipping
+is permitted. Source completeness and the second full hash scan remain activation gates. Candidate
+and receipt publication precede pointer activation; failure leaves the prior pointer and retry
+semantics intact. Index refresh reports `build_mode=full|incremental|reused`, delta counts, and
+`fallback_reason`; explicit `sync --full` rebuilds a compact projection.

@@ -42,8 +42,14 @@ from typing import Any
 
 from context_manager import extract_tags, note_in_context
 from context_compile import (
+    REGISTRY_ABSENT,
+    REGISTRY_INVALID as REGISTRY_INVALID,
+    REGISTRY_UNREADABLE as REGISTRY_UNREADABLE,
+    REGISTRY_VALID,
     definition_fingerprint,
     definitions_fingerprint,
+    load_artifact_registry,
+    resolve_external_area_root,
     select_context,
 )
 from context_store import load_context_version
@@ -74,20 +80,9 @@ _MARKER_EXCLUSIVE = re.compile(r"\[(inference|open)\]")
 
 def pages_root(config: VaultConfig, out_root: str | None = None) -> Path:
     """Resolve the external knowledge area, which must stay outside the Vault."""
-    if out_root:
-        root = Path(out_root).expanduser().absolute()
-    else:
-        parent = config.root_path.parent
-        root = parent / f"{config.root_path.name}_knowledge"
-    root = root.resolve()
-    vault_root = config.root_path.resolve()
-    if root == vault_root or vault_root in root.parents:
-        raise ValueError("Knowledge area must stay outside the Vault")
-    if any((ancestor / ".obsidian").is_dir() for ancestor in (root, *root.parents)):
-        raise ValueError("Knowledge area must not be inside an Obsidian Vault")
-    if not root.parent.is_dir():
-        raise ValueError(f"Knowledge area parent must already exist: {root.parent}")
-    return root
+    return resolve_external_area_root(
+        config, out_root, default_suffix="_knowledge", label="Knowledge area"
+    )
 
 
 @dataclass(frozen=True)
@@ -274,54 +269,18 @@ def _registry_path(registry: VaultRegistry, config: VaultConfig) -> Path:
     return registry.vault_state_dir(config) / _PAGE_REGISTRY
 
 
-REGISTRY_ABSENT = "absent"
-REGISTRY_VALID = "valid"
-REGISTRY_UNREADABLE = "unreadable"
-REGISTRY_INVALID = "invalid"
 _PAGE_REQUIRED = ("page_id", "context_id", "path", "claims")
 
 
 def load_page_registry(registry: VaultRegistry, config: VaultConfig) -> dict[str, Any]:
     """Read the page registry, reporting *why* it is empty instead of just being empty."""
-    path = _registry_path(registry, config)
-    if not path.is_file():
-        return {"state": REGISTRY_ABSENT, "pages": [], "path": str(path), "reason": None}
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as error:
-        return {
-            "state": REGISTRY_UNREADABLE,
-            "pages": [],
-            "path": str(path),
-            "reason": f"{type(error).__name__}: {error}",
-        }
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as error:
-        return {
-            "state": REGISTRY_INVALID,
-            "pages": [],
-            "path": str(path),
-            "reason": f"invalid JSON: {error.msg} at line {error.lineno}",
-        }
-    if not isinstance(data, dict) or data.get("vault_id") != config.id:
-        return {
-            "state": REGISTRY_INVALID,
-            "pages": [],
-            "path": str(path),
-            "reason": "unexpected shape or a different vault_id",
-        }
-    pages = data.get("pages")
-    if not isinstance(pages, list) or any(
-        not isinstance(row, dict) or any(key not in row for key in _PAGE_REQUIRED) for row in pages
-    ):
-        return {
-            "state": REGISTRY_INVALID,
-            "pages": [],
-            "path": str(path),
-            "reason": "a page record is missing a required field",
-        }
-    return {"state": REGISTRY_VALID, "pages": list(pages), "path": str(path), "reason": None}
+    return load_artifact_registry(
+        _registry_path(registry, config),
+        config.id,
+        items_key="pages",
+        required_keys=_PAGE_REQUIRED,
+        missing_reason="a page record is missing a required field",
+    )
 
 
 def load_pages(registry: VaultRegistry, config: VaultConfig) -> list[dict[str, Any]]:
