@@ -80,6 +80,17 @@ from text_document import TextDocument
 import vault_service
 
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
+_SLIDE_VISUAL_ASSET_RE = re.compile(
+    r"!\[\[[^\[\]\r\n]+\]\]"
+    r"|\[\[[^\[\]\r\n]*_资料/[^\[\]\r\n]+\]\]"
+    r"|!\[[^\]\r\n]*\]\([^)\r\n]+\)"
+)
+_SLIDE_EMBED_ONLY_RE = re.compile(
+    r"!\[\[[^\[\]\r\n]+\]\]|!\[[^\]\r\n]*\]\([^)\r\n]+\)"
+)
+_SLIDE_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*+]|(?:\d+[.)]))\s+")
+_SLIDE_QUOTE_PREFIX_RE = re.compile(r"^\s*>\s*")
+_SLIDE_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?])\s*|(?<=\.)\s+")
 _WHITESPACE_RE = re.compile(r"\s+")
 _SEARCH_EXCERPT_MAX_CHARS = 280
 _MOC_SYNC_START = "<!-- kr:moc-sync:start -->"
@@ -567,6 +578,153 @@ def audit_forest(
     }
 
 
+def _format_slide_duration(seconds: float) -> str:
+    """Format speaking duration for slide blueprint headers (without leading `~`)."""
+    s = max(0.0, float(seconds))
+    if s < 120.0:
+        return f"{s:.1f}s"
+    if s < 3600.0:
+        return f"{s / 60.0:.1f}m ({s:.0f}s)"
+    hours, rem = divmod(int(s), 3600)
+    minutes = rem // 60
+    return f"{hours}h{minutes:02d}m ({s:.0f}s)"
+
+
+def _extract_slide_visual_assets(body: str) -> list[str]:
+    """Extract unique visual/asset refs (`![[...]]`, `[[..._资料/...]]`, `![alt](url)`)."""
+    assets: list[str] = []
+    seen: set[str] = set()
+    for match in _SLIDE_VISUAL_ASSET_RE.finditer(body):
+        ref = match.group(0).strip()
+        if ref and ref not in seen:
+            seen.add(ref)
+            assets.append(ref)
+    return assets
+
+
+def _truncate_slide_cue(text: str, max_chars: int = 90) -> str:
+    collapsed = _WHITESPACE_RE.sub(" ", text).strip()
+    if len(collapsed) <= max_chars:
+        return collapsed
+    return collapsed[: max_chars - 3].rstrip() + "..."
+
+
+def _extract_slide_key_points(body: str, *, max_points: int = 4, max_chars: int = 90) -> list[str]:
+    """Extract up to `max_points` concise 1-sentence cues from non-empty prose paragraphs."""
+    paragraphs: list[str] = []
+    current_lines: list[str] = []
+    in_code_fence = False
+
+    for raw_line in body.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith(("```", "~~~")):
+            in_code_fence = not in_code_fence
+            if current_lines:
+                paragraphs.append(" ".join(current_lines))
+                current_lines = []
+            continue
+        if in_code_fence:
+            continue
+        if not stripped:
+            if current_lines:
+                paragraphs.append(" ".join(current_lines))
+                current_lines = []
+            continue
+        # Skip horizontal rules and markdown table rows
+        if stripped in {"---", "***", "___"} or stripped.startswith("|"):
+            if current_lines:
+                paragraphs.append(" ".join(current_lines))
+                current_lines = []
+            continue
+        cleaned_line = _SLIDE_VISUAL_ASSET_RE.sub("", raw_line)
+        cleaned_line = _SLIDE_QUOTE_PREFIX_RE.sub("", cleaned_line)
+        cleaned_line = _SLIDE_LIST_PREFIX_RE.sub("", cleaned_line).strip()
+        if not cleaned_line:
+            continue
+        current_lines.append(cleaned_line)
+    if current_lines:
+        paragraphs.append(" ".join(current_lines))
+
+    cues: list[str] = []
+    if len(paragraphs) == 1:
+        sentences = [
+            seg.strip()
+            for seg in _SLIDE_SENTENCE_SPLIT_RE.split(paragraphs[0])
+            if seg.strip()
+        ]
+        for sentence in sentences[:max_points]:
+            cues.append(_truncate_slide_cue(sentence, max_chars=max_chars))
+    else:
+        for para in paragraphs:
+            if len(cues) >= max_points:
+                break
+            sentences = [
+                seg.strip()
+                for seg in _SLIDE_SENTENCE_SPLIT_RE.split(para)
+                if seg.strip()
+            ]
+            first = sentences[0] if sentences else para
+            cue = _truncate_slide_cue(first, max_chars=max_chars)
+            if cue:
+                cues.append(cue)
+    return cues
+
+
+def _clean_slide_speaker_notes(body: str) -> str:
+    """Clean leaf body prose for verbatim spoken delivery, stripping raw image embeds."""
+    cleaned_lines: list[str] = []
+    for raw_line in body.splitlines():
+        if not raw_line.strip():
+            cleaned_lines.append("")
+            continue
+        without_embed = _SLIDE_EMBED_ONLY_RE.sub("", raw_line)
+        if not without_embed.strip():
+            continue
+        cleaned_lines.append(without_embed.rstrip())
+    text = "\n".join(cleaned_lines)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text or body.strip()
+
+
+def _render_slides_blueprint(slides: list[dict[str, Any]], total_duration_sec: float) -> str:
+    """Render an ephemeral Markdown Slide Deck Blueprint from structured slide dicts."""
+    header = (
+        f"# Slide Deck Blueprint ({len(slides)} slides · "
+        f"~{_format_slide_duration(total_duration_sec)})"
+    )
+    sections: list[str] = [header]
+    for slide in slides:
+        block_lines: list[str] = [
+            f"## Slide {slide['slide_no']}: {slide['action_title']}",
+            (
+                f"> 章节：{slide['section']} · 估时：{slide['duration_sec']}s "
+                f"({slide['size_band']}) · 来源：{slide['leaf_id']}"
+            ),
+            "",
+            "**页内要点参考**",
+        ]
+        points = slide["key_points_hint"]
+        if points:
+            for point in points:
+                block_lines.append(f"- {point}")
+        else:
+            block_lines.append("- （见下方逐字稿）")
+        if slide["visual_assets"]:
+            block_lines.extend(["", "**视觉素材（_资料/图链）**"])
+            for asset in slide["visual_assets"]:
+                block_lines.append(f"- {asset}")
+        block_lines.extend(
+            [
+                "",
+                "**Speaker Notes（演讲逐字稿）**",
+                "",
+                slide["speaker_notes"],
+            ]
+        )
+        sections.append("\n".join(block_lines).rstrip())
+    return "\n\n---\n\n".join(sections) + "\n"
+
+
 def assemble_leaves(
     registry: VaultRegistry,
     config: VaultConfig,
@@ -581,8 +739,8 @@ def assemble_leaves(
     del registry
     if not leaf_ids:
         raise ValueError("Select at least one --leaf to assemble")
-    if output_format not in {"markdown", "json"}:
-        raise ValueError("output_format must be 'markdown' or 'json'")
+    if output_format not in {"markdown", "json", "slides"}:
+        raise ValueError("output_format must be 'markdown', 'json', or 'slides'")
 
     checked_at = utc_now_iso()
     branch_cache: dict[tuple[str, str], ParsedBranch | None] = {}
@@ -590,11 +748,12 @@ def assemble_leaves(
 
     selected: list[dict[str, Any]] = []
     md_blocks: list[str] = []
+    slides_blueprint: list[dict[str, Any]] = []
     total_cjk = 0
     total_en = 0
     total_sec = 0.0
 
-    for selector in leaf_ids:
+    for idx, selector in enumerate(leaf_ids, start=1):
         tree_name, branch_stem, heading, occurrence = parse_leaf_selector(selector)
         cache_key = (
             (tree_name.casefold(), branch_stem.casefold())
@@ -651,6 +810,20 @@ def assemble_leaves(
                 "evidence": envelope,
             }
         )
+        if output_format == "slides":
+            slides_blueprint.append(
+                {
+                    "slide_no": idx,
+                    "action_title": leaf.heading,
+                    "section": leaf.section_path[0] if leaf.section_path else leaf.branch,
+                    "leaf_id": leaf.leaf_id,
+                    "duration_sec": leaf.duration_sec,
+                    "size_band": leaf.size_band,
+                    "visual_assets": _extract_slide_visual_assets(leaf.body),
+                    "key_points_hint": _extract_slide_key_points(leaf.body),
+                    "speaker_notes": _clean_slide_speaker_notes(leaf.body),
+                }
+            )
 
     total_sec = round(total_sec, 1)
     basis = speaking_rate_basis(cjk_cpm=cjk_cpm, en_wpm=en_wpm)
@@ -658,7 +831,7 @@ def assemble_leaves(
     if rendered_markdown:
         rendered_markdown += "\n"
 
-    return {
+    payload: dict[str, Any] = {
         "schema_version": 1,
         "vault": config.id,
         "ephemeral": True,
@@ -673,6 +846,12 @@ def assemble_leaves(
         "leaves": selected,
         "rendered_markdown": rendered_markdown,
     }
+    if output_format == "slides":
+        payload["slides"] = slides_blueprint
+        payload["rendered_slides_markdown"] = _render_slides_blueprint(
+            slides_blueprint, total_sec
+        )
+    return payload
 
 
 def _require_tree_dir(config: VaultConfig, tree_name: str) -> str:
@@ -1780,6 +1959,64 @@ def attach_asset(
         preview=preview,
     )
     return {**res, "vault": config.id}
+
+
+def extract_pptx_media_for_vault(
+    registry: VaultRegistry,
+    vault_ref: VaultConfig | str | None,
+    source_path: str | Path,
+    tree: str,
+    *,
+    slides: Sequence[int] = (),
+    subdir: str = "",
+    min_bytes: int = 4096,
+    preview: bool = False,
+) -> dict[str, Any]:
+    """Extract embedded images from selected `.pptx` slides into `200_Area/<Tree>/_资料/`."""
+    config = _resolve_config(registry, vault_ref)
+    current = registry.resolve(config.id)
+    if current.root_path != config.root_path:
+        raise ValueError("Forest Vault binding changed")
+    if not preview and current.write_policy not in {"append-create", "reviewed-edit"}:
+        raise PermissionError("Vault is read-only; enable an explicit write policy first")
+    clean_tree = _require_tree_dir(config, tree)
+
+    from forest_pptx import extract_pptx_slide_media
+
+    result = extract_pptx_slide_media(
+        source_path,
+        config.root_path,
+        clean_tree,
+        slides=slides,
+        subdir=subdir,
+        min_bytes=min_bytes,
+        preview=preview,
+    )
+    if not preview and result["counts"]["extracted"] > 0:
+        vault_service.sync_vault(registry, registry.resolve(config.id))
+
+    counts = result["counts"]
+    dest_rel = f"{FOREST_ROOT_DIR}/{clean_tree}/_资料"
+    if result["subdir"]:
+        dest_rel = f"{dest_rel}/{result['subdir']}"
+    if preview:
+        message = (
+            f"[preview] {result['source_name']} -> {dest_rel}: "
+            f"{counts['preview']} to extract, {counts['dedup_existing']} dedup, "
+            f"{counts['skipped']} skipped"
+        )
+    else:
+        message = (
+            f"Extracted media from {result['source_name']} -> {dest_rel}: "
+            f"{counts['extracted']} extracted, {counts['dedup_existing']} dedup, "
+            f"{counts['skipped']} skipped"
+        )
+    return {
+        **result,
+        "schema_version": 1,
+        "vault": config.id,
+        "message": message,
+    }
 
 
 def ledger_list(

@@ -20,13 +20,14 @@ Every kind of knowledge has one unambiguous home ([references/architecture.md](r
 ## 1. Forest (`200_Area` Book/Wiki Intake, Maintenance & Assembly)
 
 Route evergreen materials (PDFs, articles, Office docs, notes, distilled insights) to **Forest** — not legacy drawers via bare `capture`.
-Read [references/forest_protocol.md](references/forest_protocol.md) (`2 containers · 3 bands · 1 MOC`, `Tree → Branch → Leaf`, 4-step conversion `判 → 拆 → 炼 → 验`) and all 6 assets before writing:
+Read [references/forest_protocol.md](references/forest_protocol.md) (`2 containers · 3 bands · 1 MOC`, `Tree → Branch → Leaf`, 4-step conversion `判 → 拆 → 炼 → 验`) and all 7 assets before writing:
 
 - Voice anchor ("自然流畅的网络专栏风"): [assets/forest/voice_calibration.md](assets/forest/voice_calibration.md)
 - Mandatory 1-screen pre-write blueprint: [assets/forest/intake_blueprint_template.md](assets/forest/intake_blueprint_template.md)
 - 6-point pre/post-commit QA rubric: [assets/forest/style_qa_checklist.md](assets/forest/style_qa_checklist.md)
 - Multi-source topic clustering & synthesis: [assets/forest/multi_source_synthesis_sop.md](assets/forest/multi_source_synthesis_sop.md)
 - Zero-download folder/cloud scan & dropzone: [assets/forest/dropzone_scan_sop.md](assets/forest/dropzone_scan_sop.md)
+- Slide-aware PPTX intake & slide-deck assembly: [assets/forest/pptx_intake_sop.md](assets/forest/pptx_intake_sop.md)
 - Lossless migration & refurbishment audit: [assets/forest/lossless_audit_rubric.md](assets/forest/lossless_audit_rubric.md)
 
 **Workflow**: `扫 → 收 → 判 → 蓝图确认 → 拆炼写 → 验与闭环` (run `forest scan` first for mixed folders/cloud drives; confirm the 1-screen blueprint before writing).
@@ -36,16 +37,16 @@ Commands accept `--vault NAME`; write commands support `--preview` and `--idempo
 | Stage | Command | Purpose |
 | --- | --- | --- |
 | Scan | `forest scan <paths...> [--exclude-dir] [--hash-local]` | Zero-download metadata triage (4 buckets + ledger dedup) |
-| Ingest | `forest ingest <path...>` | Parse UTF-8/GB18030/PDF/Office/HTML, cluster topics, MinerU hint |
+| Ingest | `forest ingest <path...>` | Parse UTF-8/GB18030/PDF/Office(slide-aware PPTX)/HTML, cluster topics, MinerU hint |
 | Suggest | `forest suggest "<topic>" [--file PATH]` | Route Tree/Branch/leaves (append-first; ≥3 leaves/branch, ≥3 branches/tree) |
-| Attach | `forest attach <src> --tree TREE` | Read-only copy of heavy assets to `200_Area/<Tree>/_资料/` |
+| Attach | `forest attach <src> --tree TREE` / `forest extract-media <deck.pptx> --tree TREE [--slide N]` | Read-only copy of heavy assets or PPTX slide images to `200_Area/<Tree>/_资料/` |
 | Create | `forest init-tree` / `forest add-branch <Tree> <Branch> --body @f` | Create tree or write full `type: branch` chapter |
 | Add Leaf | `forest add-leaf <Tree> <Branch> [--under\|--after]` | Append/insert one leaf (`--level 2..6 --heading --body`) |
 | Batch | `forest add-leaves <Tree> <Branch> --spec @leaves.json` | Write multiple leaves in one broker transaction |
 | Refactor | `forest replace-leaf` / `forest split-leaf` | Update or split leaves inside verified `type: branch` notes |
 | Verify | `forest check` / `forest audit` | Structure check; grade branches `A–D`, detect voice/near-duplicates |
 | Close | `forest moc sync` / `forest ledger list\|record` | Sync `_Forest_MOC.md` + `<Tree>/_MOC.md`; record external provenance |
-| Retrieve | `forest trees\|branches\|leaves` / `forest search "<q>"` / `forest assemble --leaf ...` | Browse trees/branches/leaves, search, or assemble ephemeral stdout bundle |
+| Retrieve | `forest trees\|branches\|leaves` / `forest search "<q>"` / `forest assemble --leaf ... [--format slides]` | Browse, search, or assemble ephemeral stdout bundle / Slide Deck blueprint |
 
 ## 2. Shared Evidence Query & Local Literature Research
 

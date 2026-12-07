@@ -626,6 +626,8 @@ def ingest_material(
     parser_handoff_hint = ""
     mineru_available = shutil.which("mineru") is not None
     pdf_quality: dict[str, Any] | None = None
+    slides_payload: list[dict[str, Any]] | None = None
+    slide_summary: dict[str, Any] | None = None
     page_count_or_units = 0
 
     xberg_bin = xberg.strip() if isinstance(xberg, str) and xberg.strip() else None
@@ -855,7 +857,63 @@ def ingest_material(
             )
         page_count_or_units = len(units)
 
-    elif ext in {".docx", ".pptx", ".xlsx"}:
+    elif ext == ".pptx":
+        from forest_pptx import parse_pptx_slides
+
+        try:
+            parsed = parse_pptx_slides(raw_bytes, fallback_title=resolved.stem)
+            parser_name = str(parsed.get("parser") or "pptx_native_xml")
+            title_hint = str(parsed.get("title") or resolved.stem).strip() or resolved.stem
+            outline = list(parsed.get("outline") or [])
+            units = list(parsed.get("units") or [])
+            warnings.extend(str(w) for w in parsed.get("warnings", []))
+            slides_payload = list(parsed.get("slides") or [])
+            slide_summary = dict(parsed.get("slide_summary") or {})
+            page_count_or_units = int(slide_summary.get("total_slides", len(slides_payload)))
+        except (ValueError, OSError) as exc:
+            if officecli_bin is not None:
+                try:
+                    parsed = _research_parse_document(resolved, officecli=officecli_bin)
+                    parser_name = str(parsed.get("parser") or "officecli")
+                    title_hint = (
+                        str(parsed.get("title") or resolved.stem).strip() or resolved.stem
+                    )
+                    warnings.append(f"Native PPTX parser failed ({exc}); fell back to officecli.")
+                    warnings.extend(str(w) for w in parsed.get("warnings", []))
+                    for idx, unit in enumerate(parsed.get("units", []), start=1):
+                        unit_text = str(unit.get("text", "")).strip()
+                        if not unit_text:
+                            continue
+                        loc = str(unit.get("locator") or f"office:unit:{idx}")
+                        units.append(
+                            {
+                                "locator_start": loc,
+                                "locator_end": loc,
+                                "heading_hint": "",
+                                "text": unit_text,
+                            }
+                        )
+                    page_count_or_units = len(units)
+                except (RuntimeError, ValueError, OSError) as fallback_exc:
+                    parser_name = "unavailable"
+                    recommended_parser = "officecli"
+                    warnings.append(f"Native PPTX parsing failed: {exc}")
+                    warnings.append(
+                        f"Office document fallback extraction unavailable for .pptx: {fallback_exc}"
+                    )
+                    parser_handoff_hint = (
+                        "Verify the .pptx file is a valid OOXML archive or export the "
+                        "presentation to Markdown/PDF first."
+                    )
+            else:
+                parser_name = "unavailable"
+                warnings.append(f"Native PPTX parsing failed: {exc}")
+                parser_handoff_hint = (
+                    "Verify the .pptx file is a valid OOXML archive, pass `--officecli <path>` "
+                    "as an explicit fallback, or export the presentation to Markdown/PDF first."
+                )
+
+    elif ext in {".docx", ".xlsx"}:
         try:
             parsed = _research_parse_document(resolved, officecli=officecli_bin)
             parser_name = str(parsed.get("parser") or "officecli")
@@ -891,7 +949,7 @@ def ingest_material(
         estimate_spoken_duration("", full_text)["duration_sec"] if full_text else 0.0
     )
 
-    return {
+    bundle: dict[str, Any] = {
         "schema_version": 1,
         "source_path": str(resolved),
         "source_name": resolved.name,
@@ -919,6 +977,10 @@ def ingest_material(
         },
         "warnings": warnings,
     }
+    if ext == ".pptx":
+        bundle["slides"] = slides_payload
+        bundle["slide_summary"] = slide_summary
+    return bundle
 
 
 def _expand_supported_dir_files(root_dir: Path) -> list[Path]:

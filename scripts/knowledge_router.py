@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from registry import VaultConfig, VaultRegistry
 
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 
 def _dump_json(value: object, *, compact: bool = False) -> str:

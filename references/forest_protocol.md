@@ -7,6 +7,7 @@
 > - 六项质检清单：[assets/forest/style_qa_checklist.md](../assets/forest/style_qa_checklist.md)
 > - 多源综合与主题聚类 SOP：[assets/forest/multi_source_synthesis_sop.md](../assets/forest/multi_source_synthesis_sop.md)
 > - 多源测绘与投递口 SOP：[assets/forest/dropzone_scan_sop.md](../assets/forest/dropzone_scan_sop.md)
+> - PPT 按页入林与双向出稿 SOP：[assets/forest/pptx_intake_sop.md](../assets/forest/pptx_intake_sop.md)
 > - 无损审查与翻新评分细则：[assets/forest/lossless_audit_rubric.md](../assets/forest/lossless_audit_rubric.md)
 
 ---
@@ -37,7 +38,7 @@
    - 运行 `kr forest scan <path...> --vault <name>` 做**只读元数据测绘**（只读目录项、`stat` 与扩展名，**绝不触发云盘占位文件下载**），将全部候选文件自动归入四桶（`forest_ready` / `research_candidate` / `needs_export` / `skip_non_knowledge`），叠加外部 `ledger` 去重状态并生成按子目录汇总的战役清单（含 `new_actionable_count`）。
    - 严禁把整个网盘或混杂目录直接灌进 Forest：重型 PDF 与大部头报告优先 `kr research attach` 原位建索引，仅挑出主题集中的 `forest_ready` 子目录或 Dropzone 批次进入下一步 `ingest`（完整战役制与投递口飞轮见 [assets/forest/dropzone_scan_sop.md](../assets/forest/dropzone_scan_sop.md)）。
 1. **一、收（Ingest & Dedup）**
-   - 运行 `kr forest ingest <path>` 解析单份外部资料，或直接传入多个文件/目录 `kr forest ingest <path1> <path2|dir>` 进行批量预处理与主题聚类：自动处理 UTF-8/GB18030 `.md/.txt`、`.pdf`、Office、HTML 及长文档分块，并输出跨文件共享词与主题簇；若检测到扫描版、复杂双栏或公式密集 PDF，会显式给出 **`MinerU` 转交提示**（建议先转高质量 Markdown 再入林，不硬吃乱码）。
+   - 运行 `kr forest ingest <path>` 解析单份外部资料，或直接传入多个文件/目录 `kr forest ingest <path1> <path2|dir>` 进行批量预处理与主题聚类：自动处理 UTF-8/GB18030 `.md/.txt`、`.pdf`、Office、HTML 及长文档分块，并输出跨文件共享词与主题簇；对 `.pptx` 提供**原生按页解析**（输出 `slides[]` 角色分诊、表格、已有 `Speaker Notes` 与媒体计数，操作规范见 [assets/forest/pptx_intake_sop.md](../assets/forest/pptx_intake_sop.md)）；若检测到扫描版、复杂双栏或公式密集 PDF，会显式给出 **`MinerU` 转交提示**（建议先转高质量 Markdown 再入林，不硬吃乱码）。
    - 核对外部 `kr forest ledger` 去重状态（`New` / `Duplicate` / `v2 Update`），避免重复吸收同一份文档。
 2. **二、判（Suggest & Route）**
    - 运行 `kr forest suggest` 检索现有大树、枝干与相关树叶，执行**三步路由**（见第 3 节）并识别与既有叶子的重叠或冲突。
@@ -45,7 +46,7 @@
 3. **三、蓝图确认（Mandatory 1-Screen Blueprint）**
    - **写入或修改任何 Forest 枝干前**，必须按 [assets/forest/intake_blueprint_template.md](../assets/forest/intake_blueprint_template.md) 输出一屏蓝图（资料清单与去重状态、目标 Tree/Branch/Action、拟写树叶大纲表、`_资料/` 外置与非森林分流、最多 1–3 个待拍板问题），经用户确认后再执行写盘。
 4. **四、拆炼写（Offload, Distill & Commit）**
-   - 原始大表、原图、完整脚本或 PDF 附件通过 `kr forest attach` 只读复制到 `200_Area/<Tree>/_资料/`（绝不修改或删除外部原文件），正文用 `[[_资料/...]]` 引用。
+   - 原始大表、原图、完整脚本或 PDF 附件通过 `kr forest attach` 只读复制到 `200_Area/<Tree>/_资料/`（PPT 高价值原图/架构图可用 `kr forest extract-media <deck.pptx> --tree <Tree> --slide N` 按页提取入 `_资料/`，绝不修改或删除外部原文件），正文用 `[[_资料/...]]` 或 `![[_资料/...]]` 引用。
    - 行动待办分流到 `kr streams append todo`，高频流水留在运营区。
    - 按 [assets/forest/voice_calibration.md](../assets/forest/voice_calibration.md) 提炼正文，使用 `kr forest add-branch --body`（整章新建）、`kr forest add-leaf --under "<Section Heading>"`（定向挂载到指定父标题下）或 `kr forest add-leaves`（单次事务批量落叶）写入。
 5. **五、验与闭环（QA & Closure）**
@@ -109,7 +110,7 @@
 - **流 A（外部任意资料 / 多文件目录 → 树叶）**：（面对大型/混杂外部目录或 Dropzone 清理时，先 `kr forest scan <dir> --vault <name>` 只读分诊选战役）→ `kr forest ingest <path1> [path2|dir]` → `kr forest suggest` → 一屏蓝图确认 → `kr forest attach`（如有重附件）→ `kr forest add-branch` / `add-leaf --under` / `add-leaves` → `kr forest check` → `kr forest moc sync` → `kr forest ledger`。
 - **流 B（外部研究库 / 对话 / Inbox → 树叶）**：`kr research search/extract/synthesize` 或对话洞察按“寻树 → 寻枝 → 落叶”追加进成熟枝干；`000_Inbox/{idea,memo}` 与外部研究镜像保持只读原样。
 - **流 C（传统笔记 / 历史目录 → 森林）**：按“判 → 拆 → 炼 → 验”四步 SOP 转化，独立 Diff 审查与冷备完成后清退旧稿、同步 `_MOC.md` 并更新 Context scope。
-- **流 D（检索 → 临时拼装表达）**：`kr forest search` / `kr query --forest` / `--band short|medium|deep` 跨章选叶 → `kr forest assemble --vault <name> --leaf ...` 输出有序骨架与总时长（**仅输出至 stdout，绝不落盘**）。
+- **流 D（检索 → 临时拼装表达 / Slide Deck 蓝图）**：`kr forest search` / `kr query --forest` / `--band short|medium|deep` 跨章选叶 → `kr forest assemble --vault <name> --leaf ... [--format markdown|slides|json]` 输出有序骨架与总时长，附加 `--format slides` 时 1:1 投影为含 Action Title、要点、配图槽位与逐字 Speaker Notes 的幻灯片蓝图（**仅输出至 stdout，绝不落盘**）。
 - **流 E（存量体检 → 翻新闭环）**：`kr forest audit` 查看评级分布、近重复树叶与 `refurbishment_queue` → 定向 `split-leaf` / `replace-leaf` / 合并去重 / `moc sync` → 复跑 `kr forest audit` 验收。
 
 ---

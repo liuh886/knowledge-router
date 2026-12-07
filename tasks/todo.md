@@ -3,6 +3,19 @@
 > 设计契约：[`docs/forest-content-container-design.zh.md`](file:///D:/Documents/GitHub/knowledge-router/docs/forest-content-container-design.zh.md)  
 > 经验规则：[`tasks/lessons.md`](file:///D:/Documents/GitHub/knowledge-router/tasks/lessons.md)
 
+## 0.5.0 Slide ↔ Leaf 双向同构引擎（2026-12-07：Phase 1–3 原生 PPTX 按页解析 + 媒体抽提 + `assemble --format slides`）
+
+- [x] 0.5-W1-A（原生零依赖 PPTX 引擎）：新建 `scripts/forest_pptx.py` 与 `tests/test_forest_pptx.py`（`zipfile` + `ElementTree` 按展示顺序解析每页 Title/Subtitle/Body/Tables/Speaker Notes/Media/Charts、四类页面角色分诊与续页识别、Zip-bomb/XXE 安全防护、按页抽提媒体至 `_资料/`）
+- [x] 0.5-W1-B（PPTX 入林 SOP 与协议层）：新建去私有化 `assets/forest/pptx_intake_sop.md`（成套优先、消化为专栏风天然作 Speaker Notes、视觉重页抽图）；更新 `references/forest_protocol.md` 与 `SKILL.md`
+- [x] 0.5-W2（服务、CLI 接线与 0.5.0 升级）：`forest ingest` 原生直连 `forest_pptx`；新增 `kr forest extract-media`；扩展 `kr forest assemble --format slides` 双向出稿蓝图；升级至 `0.5.0` 并补齐 E2E CLI 测试
+- [x] 0.5-W3（独立 QA + 全量回归 + 激活 0.5.0 运行版 + 实盘验证）：独立只读 Staff QA 首轮拦下多图累计解压配额与 `_PptxSecurityError` 上抛 2 处安全阻断 → 修复并补 4 项安全/批处理回归测试 → 复审签发 `APPROVED`；全仓回归 **733 passed / 0 failed**；提交 `0.5.0`、构建校验激活运行版并实测 `assemble --format slides`
+
+#### Review（0.5.0 Slide ↔ Leaf 双向同构引擎验收总结 · 2026-12-07）
+- **Phase 1–3 全部落地**：新建零依赖原生 PPTX 解析与媒体抽提引擎 [`scripts/forest_pptx.py`](file:///D:/Documents/GitHub/knowledge-router/scripts/forest_pptx.py)（按 `p:sldIdLst` 展示顺序解析每页 Title/Subtitle/Body/Tables/Speaker Notes/Media/Charts，支持 5 类角色分诊与续页检测，内置 Zip-bomb 单项/累计配额与 XXE 防护）、去私有化 [`assets/forest/pptx_intake_sop.md`](file:///D:/Documents/GitHub/knowledge-router/assets/forest/pptx_intake_sop.md)、`kr forest extract-media` 按页抽图去重入 `_资料/` 及 `kr forest assemble --format slides` 双向出稿蓝图。
+- **质量与发布**：独立只读 Staff QA 签发 `APPROVED`，`compileall` + `ruff` + 全仓库 `pytest` 零失败，冻结运行版 `0.5.0` 已校验激活并经真实 `zhihaol` 树叶双向出稿实测通过。
+
+---
+
 ## 0.4.0 多源收口与分诊层升级（2026-12-05：Phase D — `kr forest scan` + Dropzone SOP + `02_RESEARCH` 首发扫描）
 
 - [x] D-W1-A（扫描分诊引擎）：新建 `scripts/forest_scan.py` 与 `tests/test_forest_scan.py`（纯元数据零下载扫描、四桶分诊、Windows 云占位/符号链接防护、外置 `ledger` 对账与可选 `--hash-local`、同尺寸副本检测、按目录战役汇总）

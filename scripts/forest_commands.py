@@ -163,7 +163,12 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     )
     p_assemble.add_argument("--vault")
     p_assemble.add_argument("--leaf", action="append", required=True, dest="leaves")
-    p_assemble.add_argument("--format", choices=("markdown", "json"), default="markdown", dest="output_format")
+    p_assemble.add_argument(
+        "--format",
+        choices=("markdown", "json", "slides"),
+        default="markdown",
+        dest="output_format",
+    )
     p_assemble.add_argument("--no-headings", action="store_true")
     _add_rate_args(p_assemble)
     p_assemble.add_argument("--json", action="store_true")
@@ -327,6 +332,26 @@ def add_forest_commands(sub: argparse._SubParsersAction) -> None:
     p_attach.add_argument("--subdir")
     p_attach.add_argument("--preview", action="store_true")
     p_attach.add_argument("--json", action="store_true")
+
+    p_extract_media = fsub.add_parser(
+        "extract-media",
+        help="Extract embedded images from selected .pptx slides into 200_Area/<Tree>/_资料/ (source untouched)",
+    )
+    p_extract_media.add_argument("source_path", help="Local path to a .pptx file")
+    p_extract_media.add_argument("--tree", required=True)
+    p_extract_media.add_argument(
+        "--slide",
+        action="append",
+        type=int,
+        default=[],
+        dest="slides",
+        help="Slide number(s) to extract media from (1-based, repeatable; omit for all slides with images)",
+    )
+    p_extract_media.add_argument("--subdir", default="")
+    p_extract_media.add_argument("--min-bytes", type=int, default=4096)
+    p_extract_media.add_argument("--vault")
+    p_extract_media.add_argument("--preview", action="store_true")
+    p_extract_media.add_argument("--json", action="store_true")
 
     p_moc = fsub.add_parser("moc", help="Non-destructive Forest MOC maintenance")
     moc_sub = p_moc.add_subparsers(dest="moc_command", required=True)
@@ -570,6 +595,8 @@ def run_forest_command(
         )
         if args.json or args.output_format == "json":
             emit(res, json_output=True)
+        elif args.output_format == "slides":
+            print(res["rendered_slides_markdown"].rstrip())
         else:
             header = (
                 f"<!-- Ephemeral assembly: {res['leaf_count']} leaves, "
@@ -740,6 +767,51 @@ def run_forest_command(
             f"Stats: {stats['total_chars']} chars, {stats['chunk_count']} chunks, ~{stats['spoken_duration_sec']}s",
             f"SHA-256: {res['source_sha256'][:16]}... | dedup={res.get('dedup_status') or 'n/a'}",
         ]
+        if res.get("slides"):
+            summary = res.get("slide_summary") or {}
+            role_counts = summary.get("role_counts") or {}
+            lines.append(
+                f"Slides: {summary.get('total_slides', len(res['slides']))} total "
+                f"(content={role_counts.get('content', 0)}, "
+                f"section_divider={role_counts.get('section_divider', 0)}, "
+                f"visual_heavy={role_counts.get('visual_heavy', 0)}, "
+                f"title_cover={role_counts.get('title_cover', 0)}, "
+                f"boilerplate={role_counts.get('boilerplate', 0)}) | "
+                f"notes={summary.get('with_speaker_notes', 0)}, "
+                f"images={summary.get('total_images', 0)}, "
+                f"charts={summary.get('total_charts', 0)}"
+            )
+            for slide in res["slides"]:
+                tags = [str(slide.get("role") or "content")]
+                if slide.get("speaker_notes"):
+                    tags.append("notes")
+                img_count = int(slide.get("image_count") or 0)
+                if img_count > 0:
+                    tags.append(f"{img_count} img")
+                tbl_count = len(slide.get("tables") or [])
+                if tbl_count > 0:
+                    tags.append(f"{tbl_count} tbl")
+                chart_count = int(slide.get("chart_count") or 0)
+                if chart_count > 0:
+                    tags.append(f"{chart_count} chart")
+                cont_of = slide.get("continuation_of_slide")
+                if cont_of is not None:
+                    tags.append(f"cont S{int(cont_of):02d}")
+                title_text = _snippet_preview(
+                    str(slide.get("title") or slide.get("section") or "(untitled)"),
+                    max_chars=80,
+                )
+                lines.append(
+                    f"  Slide S{int(slide['slide_no']):02d} [{' | '.join(tags)}]: {title_text}"
+                )
+            vh_slides = summary.get("visual_heavy_slides") or []
+            if vh_slides:
+                vh_str = ", ".join(f"S{int(n):02d}" for n in vh_slides)
+                lines.append(f"Visual-heavy slides (extract-media recommended): {vh_str}")
+            cont_slides = summary.get("continuation_slides") or []
+            if cont_slides:
+                cont_str = ", ".join(f"S{int(n):02d}" for n in cont_slides)
+                lines.append(f"Continuation slides (consider N:1 merge): {cont_str}")
         if res.get("parser_handoff_hint"):
             lines.append(f"Hint: {res['parser_handoff_hint']}")
         for warn in res.get("warnings", []):
@@ -794,6 +866,33 @@ def run_forest_command(
         )
         msg = f"[{res['status']}] {res['relative_path']} -> {res['wikilink']}"
         emit(res, json_output=args.json, message=msg)
+        return 0
+
+    if cmd == "extract-media":
+        from forest_service import extract_pptx_media_for_vault
+
+        res = extract_pptx_media_for_vault(
+            registry,
+            config,
+            args.source_path,
+            args.tree,
+            slides=tuple(args.slides),
+            subdir=args.subdir,
+            min_bytes=args.min_bytes,
+            preview=args.preview,
+        )
+        lines = [res["message"]]
+        for item in res.get("extracted", []):
+            lines.append(
+                f"  - [{item['status']}] S{int(item['slide_no']):02d} -> "
+                f"{item['relative_path']} ({item['embed']}, {item['size_bytes']} B)"
+            )
+        for item in res.get("skipped", []):
+            lines.append(
+                f"  - [skipped:{item['reason']}] S{int(item['slide_no']):02d} "
+                f"{item['archive_path']} ({item['size_bytes']} B)"
+            )
+        emit(res, json_output=args.json, message="\n".join(lines))
         return 0
 
     if cmd == "moc":
