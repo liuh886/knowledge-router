@@ -30,6 +30,23 @@ STREAMS = {
     "investment": ("200_Area/Investment", "investment", "投资待核实记录", "investment-intake"),
 }
 
+STREAM_FOLDER_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "biography": ("200_Area/241_Biography", "200_Area/Biography"),
+    "investment": ("200_Area/242_Investment", "200_Area/Investment"),
+}
+
+
+def resolve_stream_folder(vault_root: Any, kind: str) -> str:
+    """Resolve the active stream folder, preferring numbered 241_/242_ when present."""
+    default_folder = STREAMS[kind][0]
+    candidates = STREAM_FOLDER_CANDIDATES.get(kind)
+    if not candidates:
+        return default_folder
+    for candidate in candidates:
+        if (vault_root / candidate).is_dir():
+            return candidate
+    return default_folder
+
 
 def plan_summary(plan: CapturePlan) -> dict[str, Any]:
     return {
@@ -158,7 +175,8 @@ def _stream_proposal(
     entry: str,
     triage: dict[str, Any] | None = None,
 ) -> DocumentProposal:
-    folder, stem, title, note_type = STREAMS[kind]
+    _default_folder, stem, title, note_type = STREAMS[kind]
+    folder = resolve_stream_folder(config.root_path, kind)
     path = f"{folder}/{stem}.{year}.md"
     document = _source(config, path)
     basis = document.checksum if document else None

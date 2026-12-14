@@ -18,10 +18,11 @@ PERSONAL_DIAGNOSTICS_VERSION = 1
 
 
 def stream_catalog(root: Path) -> dict[str, Any]:
-    from memory_service import STREAMS
+    from memory_service import STREAMS, resolve_stream_folder
 
     rows = []
-    for kind, (folder, stem, _title, _type) in STREAMS.items():
+    for kind, (_default_folder, stem, _title, _type) in STREAMS.items():
+        folder = resolve_stream_folder(root, kind)
         parent = root / folder
         linked = any(
             is_link_or_reparse(p)
@@ -49,15 +50,25 @@ def _empty(value: str | None) -> bool:
     return value is None or value.casefold() in {"", "null", "~", "[]"}
 
 
+_BIOGRAPHY_MILESTONE_PREFIXES = ("200_Area/241_Biography/Milestones/", "200_Area/Biography/Milestones/")
+_INVESTMENT_PREFIXES = ("200_Area/242_Investment/", "200_Area/Investment/")
+_INVESTMENT_HOLDING_PREFIXES = (
+    "200_Area/242_Investment/Pool/",
+    "200_Area/242_Investment/Archives/",
+    "200_Area/Investment/Pool/",
+    "200_Area/Investment/Archives/",
+)
+
+
 def personal_source_state(path: str, content: str) -> dict[str, Any] | None:
     """Disclose source-declared state beside excerpts; never certify a source."""
     fields = _fields(content)
-    if path.startswith("200_Area/Biography/Milestones/"):
+    if path.startswith(_BIOGRAPHY_MILESTONE_PREFIXES):
         return {"kind": "achievement", "status": fields.get("status"),
                 "verification_status": fields.get("verification_status", "unknown"),
                 "verified_at": None if _empty(fields.get("verified_at")) else fields["verified_at"],
                 "meaning": "source declaration, not Router certification"}
-    if path.startswith("200_Area/Investment/"):
+    if path.startswith(_INVESTMENT_PREFIXES):
         return {"kind": fields.get("type", "investment-reference"),
                 "last_verified": None if _empty(fields.get("last_verified")) else fields["last_verified"],
                 "meaning": "raw intake is not a booked transaction; snapshot is not a live balance"}
@@ -78,7 +89,7 @@ def personal_findings(scan: Any, *, today: date | None = None) -> list[dict[str,
 
     for note in scan.records:
         fields = _fields(note.content)
-        if note.path.startswith("200_Area/Biography/Milestones/"):
+        if note.path.startswith(_BIOGRAPHY_MILESTONE_PREFIXES):
             verification = fields.get("verification_status")
             if verification not in {"draft", "pending", "verified", "disputed"}:
                 add(note, "biography_verification_missing", "No explicit verification state",
@@ -111,7 +122,7 @@ def personal_findings(scan: Any, *, today: date | None = None) -> list[dict[str,
             except ValueError:
                 add(note, "biography_date_invalid", "Missing or invalid date",
                     "Record an ISO date and preserve uncertainty with date_precision")
-        elif (note.path.startswith(("200_Area/Investment/Pool/", "200_Area/Investment/Archives/"))
+        elif (note.path.startswith(_INVESTMENT_HOLDING_PREFIXES)
               and fields.get("type") == "stock-holding"):
             ticker = fields.get("ticker", "")
             if ticker:
