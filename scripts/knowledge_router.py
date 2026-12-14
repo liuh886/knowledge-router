@@ -1374,6 +1374,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 vault_id=config.id,
                 generation=config.index_generation,
                 repository_evidence=repository_evidence,
+                project_root=Path(config.project_root) if (args.projects and config.project_root) else None,
             )
             if args.budget_tokens is not None:
                 from text_budget import budget_brief

@@ -40,20 +40,43 @@ def budget_brief(brief: dict[str, Any], budget_tokens: int) -> dict[str, Any]:
         raise ValueError("Budget cannot fit the brief metadata; increase --budget-tokens")
     for source in sources:
         prior_markdown = result["markdown"]
-        result["sources"].append(source)
+        candidate = dict(source)
+        citation = f"{candidate.get('project_id', '')}/{candidate['path']}".lstrip("/")
+        if candidate.get("source_kind") == "live_task":
+            citation = candidate["path"]
+
+        def _format_entry(entry: dict[str, Any]) -> str:
+            return (
+                f"### {entry.get('title', citation)}\n{entry['excerpt']}\n\n"
+                f"Source: {citation}:{entry['line_start']}-{entry['line_end']} "
+                f"sha256 {entry.get('source_sha256', entry.get('content_hash', ''))}"
+                + (" [STALE]" if entry.get("stale") else "")
+                + "\n\n"
+            )
+
+        result["sources"].append(candidate)
         result["sources_omitted_by_budget"] -= 1
-        citation = f"{source.get('project_id', '')}/{source['path']}".lstrip("/")
-        result["markdown"] += (
-            f"### {source.get('title', citation)}\n{source['excerpt']}\n\n"
-            f"Source: {citation}:{source['line_start']}-{source['line_end']} "
-            f"sha256 {source.get('source_sha256', source.get('content_hash', ''))}"
-            + (" [STALE]" if source.get("stale") else "")
-            + "\n\n"
-        )
+        result["markdown"] = prior_markdown + _format_entry(candidate)
         if measure() > budget_tokens:
-            result["sources"].pop()
-            result["sources_omitted_by_budget"] += 1
-            result["markdown"] = prior_markdown
+            # Try trimming long high-priority excerpts by lines instead of letting later short hits jump ahead
+            lines = str(candidate.get("excerpt", "")).splitlines()
+            fitted = False
+            if len(lines) > 6:
+                for keep in (len(lines) // 2, 16, 10, 6):
+                    if keep >= len(lines):
+                        continue
+                    trimmed = dict(candidate)
+                    trimmed["excerpt"] = "\n".join(lines[:keep]) + "\n[...]"
+                    trimmed["line_end"] = int(candidate.get("line_start", 1)) + keep - 1
+                    result["sources"][-1] = trimmed
+                    result["markdown"] = prior_markdown + _format_entry(trimmed)
+                    if measure() <= budget_tokens:
+                        fitted = True
+                        break
+            if not fitted:
+                result["sources"].pop()
+                result["sources_omitted_by_budget"] += 1
+                result["markdown"] = prior_markdown
     if not result["sources"]:
         result["markdown"] = (
             "No source excerpt fits this budget."
